@@ -2,6 +2,8 @@
 // nudgit is active lives in chrome.storage.session. Every handler takes the
 // chrome API as its first parameter so it can be tested with a mock.
 
+import { getLlmSettings, openOptions, runLlm } from './llm.js';
+
 export const LOADER_FILE = 'content/loader.js';
 export const STORAGE_KEY = 'nudgitActiveTabs';
 const BADGE_ON = { text: 'ON', color: '#635bff' };
@@ -223,9 +225,10 @@ export async function saveScreenshot(api, tabId, pageUrl, now = new Date()) {
  * @param {any} api
  * @param {any} message
  * @param {{ id?: string, tab?: { id?: number } }} sender
+ * @param {{ fetch?: typeof fetch, timeoutMs?: number }} [deps] - for tests
  * @returns {Promise<object>|undefined} undefined when the message is not ours
  */
-export function handleMessage(api, message, sender) {
+export function handleMessage(api, message, sender, deps) {
   if (!message || typeof message.type !== 'string') return undefined;
   if (sender && sender.id && sender.id !== api.runtime.id) return undefined;
   if (message.type === 'nudgit:download') {
@@ -248,6 +251,10 @@ export function handleMessage(api, message, sender) {
     if (message.type === 'nudgit:recording') return setRecording(api, tabId, Boolean(message.on));
     return saveScreenshot(api, tabId, message.url);
   }
+  // LLM: the request is made here so the API key never reaches the page
+  if (message.type === 'nudgit:llm-settings') return getLlmSettings(api);
+  if (message.type === 'nudgit:llm') return runLlm(api, message, deps);
+  if (message.type === 'nudgit:open-options') return openOptions(api);
   return undefined;
 }
 

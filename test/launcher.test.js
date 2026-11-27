@@ -66,10 +66,12 @@ const outDir = path.join(tmpDir, 'out');
 await fsp.mkdir(outDir, { recursive: true });
 const outFile = path.join(outDir, 'ui-changes.md');
 
+let settingsFileCount = 0;
 let quitCalls = 0;
 const proxy = createProxy({
   out: outFile,
   overlayDir,
+  settingsFile: path.join(tmpDir, `settings-${++settingsFileCount}.json`),
   updateCheck: false,
   onQuit: () => {
     quitCalls++;
@@ -86,6 +88,7 @@ const fakePicker = { impl: async () => ({ cancelled: true }) };
 const pickerProxy = createProxy({
   out: path.join(tmpDir, 'picker-ui-changes.md'),
   overlayDir,
+  settingsFile: path.join(tmpDir, `settings-${++settingsFileCount}.json`),
   updateCheck: false,
   pickDirectory: (opts) => fakePicker.impl(opts),
 });
@@ -103,6 +106,7 @@ const updateInfoFixture = {
 const updateProxy = createProxy({
   out: path.join(tmpDir, 'update-ui-changes.md'),
   overlayDir,
+  settingsFile: path.join(tmpDir, `settings-${++settingsFileCount}.json`),
   updateCheck: () => Promise.resolve(updateInfoFixture),
 });
 await new Promise((resolve) => updateProxy.listen(0, resolve));
@@ -112,6 +116,7 @@ const updatePort = typeof updateAddress === 'object' && updateAddress ? updateAd
 const noUpdateProxy = createProxy({
   out: path.join(tmpDir, 'no-update-ui-changes.md'),
   overlayDir,
+  settingsFile: path.join(tmpDir, `settings-${++settingsFileCount}.json`),
   updateCheck: () => Promise.resolve(null),
 });
 await new Promise((resolve) => noUpdateProxy.listen(0, resolve));
@@ -624,6 +629,204 @@ test('launcher page: shows nothing when the update check request fails', async (
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(/** @type {any} */ (dom.window.document.getElementById('uce-update-banner')).hidden, true);
+});
+
+// ---------------------------------------------------------------------------
+// Launcher page LLM settings section (client-side script, driven via jsdom)
+// ---------------------------------------------------------------------------
+
+const llmSettingsFixture = {
+  llm: {
+    baseUrl: 'http://localhost:4000/v1',
+    model: 'gpt-4o-mini',
+    prompt: 'Summarize.',
+    hasApiKey: true,
+    configured: true,
+  },
+  file: '/home/user/.config/nudgit/settings.json',
+};
+
+/**
+ * Renders the launcher in jsdom with a fake fetch. GET /__uce/settings answers
+ * `settings`; POST /__uce/settings bodies are recorded in `posts` and answered
+ * by `onPost(body)` (default: echo as saved settings).
+ * @param {{ lang?: string, hash?: string, settings?: any, onPost?: (body: any) => { status: number, data: any } }} [opts]
+ */
+function openLauncher(opts = {}) {
+  const html = launcherHtml({ target: null, out: outFile, canPickDir: false });
+  /** @type {{ url: string, body: any }[]} */
+  const posts = [];
+  const settings = opts.settings || llmSettingsFixture;
+  const dom = new JSDOM(html, {
+    url: `http://localhost/__uce/${opts.hash || ''}`,
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    beforeParse(window) {
+      window.localStorage.setItem('uce-lang', opts.lang || 'en');
+      window.fetch = (/** @type {string} */ url, /** @type {any} */ init) => {
+        if (init && init.method === 'POST') {
+          const body = JSON.parse(init.body);
+          posts.push({ url, body });
+          if (url !== '/__uce/settings') return new Promise(() => {});
+          const reply = opts.onPost
+            ? opts.onPost(body)
+            : { status: 200, data: { llm: { ...settings.llm, ...body.llm, hasApiKey: !!body.llm.apiKey }, file: settings.file } };
+          return Promise.resolve({ ok: reply.status < 400, status: reply.status, json: () => Promise.resolve(reply.data) });
+        }
+        if (url === '/__uce/settings') {
+          return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(settings) });
+        }
+        return new Promise(() => {});
+      };
+    },
+  });
+  return { dom, document: dom.window.document, posts };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test('launcher page: LLM settings section has all fields outside the Open form, in en and de', async () => {
+  const { dom, document } = openLauncher({ lang: 'en' });
+  await tick();
+  const details = /** @type {any} */ (document.getElementById('llm-settings'));
+  assert.equal(details.tagName, 'DETAILS');
+  assert.equal(details.open, false);
+  assert.equal(details.closest('#uce-form'), null);
+  assert.equal(document.getElementById('uce-llm-summary').textContent, 'LLM (send page text)');
+  assert.equal(document.getElementById('uce-llm-url-label').textContent, 'Endpoint URL');
+  assert.equal(document.getElementById('uce-llm-url-hint').textContent, 'OpenAI-compatible, e.g. LiteLLM');
+  assert.equal(document.getElementById('uce-llm-key-label').textContent, 'API key');
+  assert.equal(document.getElementById('uce-llm-model-label').textContent, 'Model');
+  assert.equal(document.getElementById('uce-llm-prompt-label').textContent, 'Prompt');
+  assert.equal(document.getElementById('uce-llm-save').textContent, 'Save');
+  assert.equal(document.getElementById('uce-llm-clear-label').textContent, 'Remove key');
+  const urlInput = /** @type {any} */ (document.getElementById('uce-llm-url'));
+  const keyInput = /** @type {any} */ (document.getElementById('uce-llm-key'));
+  const modelInput = /** @type {any} */ (document.getElementById('uce-llm-model'));
+  const promptInput = /** @type {any} */ (document.getElementById('uce-llm-prompt'));
+  assert.equal(urlInput.placeholder, 'http://localhost:4000/v1');
+  assert.equal(keyInput.type, 'password');
+  assert.equal(keyInput.getAttribute('autocomplete'), 'off');
+  assert.equal(keyInput.placeholder, 'saved – leave empty to keep');
+  assert.equal(modelInput.placeholder, 'gpt-4o-mini');
+  assert.equal(promptInput.tagName, 'TEXTAREA');
+  assert.equal(promptInput.placeholder, 'Summarize the following reviews…');
+  const fileHint = document.getElementById('uce-llm-file-hint').textContent;
+  assert.match(fileHint, /Stored in \/home\/user\/\.config\/nudgit\/settings\.json\./);
+  assert.match(fileHint, /re-entering the API key/);
+  for (const id of ['uce-llm-url', 'uce-llm-key', 'uce-llm-model', 'uce-llm-prompt', 'uce-llm-save']) {
+    assert.equal(/** @type {any} */ (document.getElementById(id)).closest('#uce-form'), null, `${id} outside #uce-form`);
+  }
+
+  document.getElementById('uce-lang-de').dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+  assert.equal(document.getElementById('uce-llm-summary').textContent, 'LLM (Seitentext senden)');
+  assert.equal(document.getElementById('uce-llm-url-label').textContent, 'Endpunkt-URL');
+  assert.equal(document.getElementById('uce-llm-url-hint').textContent, 'OpenAI-kompatibel, z. B. LiteLLM');
+  assert.equal(document.getElementById('uce-llm-key-label').textContent, 'API-Schlüssel');
+  assert.equal(document.getElementById('uce-llm-model-label').textContent, 'Modell');
+  assert.equal(document.getElementById('uce-llm-save').textContent, 'Speichern');
+  assert.equal(document.getElementById('uce-llm-clear-label').textContent, 'Schlüssel entfernen');
+  assert.equal(keyInput.placeholder, 'gespeichert – leer lassen zum Beibehalten');
+  assert.equal(promptInput.placeholder, 'Fasse die folgenden Bewertungen zusammen…');
+  assert.match(document.getElementById('uce-llm-file-hint').textContent, /Gespeichert in \/home\/user/);
+});
+
+test('launcher page: GET /__uce/settings fills the LLM fields but never an API key value', async () => {
+  const { document } = openLauncher({
+    // even if a (buggy) server sent a key, the page must not put it into the field
+    settings: { ...llmSettingsFixture, llm: { ...llmSettingsFixture.llm, apiKey: 'sk-secret' } },
+  });
+  await tick();
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-url')).value, 'http://localhost:4000/v1');
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-model')).value, 'gpt-4o-mini');
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-prompt')).value, 'Summarize.');
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-key')).value, '');
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-clear-row')).hidden, false);
+  assert.doesNotMatch(document.body.innerHTML, /sk-secret/);
+
+  const noKey = openLauncher({ settings: { llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false }, file: '/x.json' } });
+  await tick();
+  assert.equal(/** @type {any} */ (noKey.document.getElementById('uce-llm-key')).placeholder, '');
+  assert.equal(/** @type {any} */ (noKey.document.getElementById('uce-llm-clear-row')).hidden, true);
+});
+
+test('launcher page: Save posts the LLM settings (apiKey only when typed, clearApiKey when removing) and refreshes from the response', async () => {
+  const { dom, document, posts } = openLauncher();
+  await tick();
+  const urlInput = /** @type {any} */ (document.getElementById('uce-llm-url'));
+  const keyInput = /** @type {any} */ (document.getElementById('uce-llm-key'));
+  const clearInput = /** @type {any} */ (document.getElementById('uce-llm-clear'));
+  const statusEl = document.getElementById('uce-llm-status');
+  const save = async () => {
+    document.getElementById('uce-llm-save').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await tick();
+  };
+
+  urlInput.value = '  https://llm.example.com/v1  ';
+  /** @type {any} */ (document.getElementById('uce-llm-model')).value = 'claude';
+  /** @type {any} */ (document.getElementById('uce-llm-prompt')).value = 'Be brief.';
+  await save();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, '/__uce/settings');
+  assert.deepEqual(posts[0].body, { llm: { baseUrl: 'https://llm.example.com/v1', model: 'claude', prompt: 'Be brief.' } });
+  assert.equal(statusEl.textContent, 'Saved');
+  assert.equal(statusEl.getAttribute('data-error'), '0');
+  assert.equal(urlInput.value, 'https://llm.example.com/v1');
+
+  keyInput.value = ' sk-new ';
+  await save();
+  assert.equal(posts[1].body.llm.apiKey, 'sk-new');
+  assert.equal('clearApiKey' in posts[1].body.llm, false);
+  assert.equal(keyInput.value, '');
+
+  clearInput.checked = true;
+  await save();
+  assert.equal(posts[2].body.llm.clearApiKey, true);
+  assert.equal('apiKey' in posts[2].body.llm, false);
+  assert.equal(clearInput.checked, false);
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-clear-row')).hidden, true);
+
+  // language toggle re-renders the status
+  document.getElementById('uce-lang-de').dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+  assert.equal(statusEl.textContent, 'Gespeichert');
+});
+
+test('launcher page: a server validation error is shown as text in the LLM status line', async () => {
+  const { dom, document } = openLauncher({
+    onPost: () => ({ status: 400, data: { error: '<b>Invalid endpoint URL</b>' } }),
+  });
+  await tick();
+  document.getElementById('uce-llm-save').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await tick();
+  const statusEl = document.getElementById('uce-llm-status');
+  assert.equal(statusEl.textContent, '<b>Invalid endpoint URL</b>');
+  assert.equal(statusEl.querySelector('b'), null);
+  assert.equal(statusEl.getAttribute('data-error'), '1');
+  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-save')).disabled, false);
+});
+
+test('launcher page: #llm-settings opens the LLM section', async () => {
+  const opened = openLauncher({ hash: '#llm-settings' });
+  assert.equal(/** @type {any} */ (opened.document.getElementById('llm-settings')).open, true);
+  const closed = openLauncher();
+  assert.equal(/** @type {any} */ (closed.document.getElementById('llm-settings')).open, false);
+});
+
+test('launcher page: Enter in an LLM settings field saves the settings and does not submit the Open form', async () => {
+  const { dom, document, posts } = openLauncher();
+  await tick();
+  /** @type {any} */ (document.getElementById('uce-url')).value = 'http://localhost:4200';
+  const modelInput = /** @type {any} */ (document.getElementById('uce-llm-model'));
+  const openForm = document.getElementById('uce-form');
+  for (const id of ['uce-llm-url', 'uce-llm-key', 'uce-llm-model', 'uce-llm-prompt']) {
+    assert.notEqual(/** @type {any} */ (document.getElementById(id)).form, openForm, `${id} not in the Open form`);
+  }
+  modelInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  // implicit submission submits the field's own form
+  modelInput.form.requestSubmit();
+  await tick();
+  assert.equal(posts.filter((p) => p.url === '/__uce/target').length, 0);
+  assert.equal(posts.filter((p) => p.url === '/__uce/settings').length, 1);
 });
 
 test('the macOS AppleScript source compiles (osacompile), without ever running it', async (t) => {

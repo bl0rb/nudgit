@@ -4,6 +4,7 @@ import { openCommentPopover } from './comment.js';
 import { toggleRemove } from './remove.js';
 import { moveUp, moveDown } from './move.js';
 import { duplicateElement } from './duplicate.js';
+import { openLlmPopover } from './llm.js';
 
 /**
  * @typedef {import('../index.js').OverlayContext} OverlayContext
@@ -28,6 +29,7 @@ export const actionRegistry = {
   'move-up': moveUp,
   'move-down': moveDown,
   duplicate: duplicateElement,
+  llm: openLlmPopover,
   // insert: handled by palette.js's own place-mode, not the selection registry
 };
 

@@ -28,6 +28,11 @@
     }
   },
   "permissions": ["activeTab", "scripting", "storage", "downloads", "debugger"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
   "background": {
     "service_worker": "service-worker.js",
     "type": "module"

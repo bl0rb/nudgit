@@ -180,8 +180,10 @@ should be written straight into the target repo.
 | `storage` | Remembers for the browser session which tabs have nudgit on (to re-attach after reloads). |
 | `downloads` | Saves `ui-changes.md` through the Save dialog, and record-mode screenshots to `Downloads/nudgit-screenshots/`. |
 | `debugger` | Only while **● Record** is on: captures a full-page screenshot on every click. Chrome shows its "started debugging this browser" bar during that time; dismissing it stops recording. |
+| optional host access | Only for [Send text to an LLM](#send-text-to-an-llm): when you save an endpoint in the extension's options, Chrome asks once for access to exactly that endpoint's origin, so the extension can call it. Nothing else is requested. |
 
-Nothing is sent anywhere; the extension has no network access of its own.
+Nothing is sent anywhere, except the text you explicitly send to the LLM
+endpoint you configured yourself.
 
 ## Usage
 
@@ -201,6 +203,7 @@ Nothing is sent anywhere; the extension has no network access of its own.
 | Add new | `A` (opens the palette) |
 | Remove | `Delete` / `Backspace` |
 | Comment | `C` |
+| Send text to an LLM | `L` |
 | Extend selection | `Shift+↑/↓` |
 | Undo/Redo | `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` |
 | Deselect | `Esc` |
@@ -213,6 +216,41 @@ rename, move cross = drag to move, speech bubble = comment.
 ![Commenting on an element](docs/images/comment.png)
 
 ![The palette of similar elements](docs/images/palette.png)
+
+### Send text to an LLM
+
+Select any element in Edit mode (e.g. one customer question or review, or
+the container holding several) and press `L` or the sparkle quick icon. A
+popover shows the element's visible text and your saved prompt, both
+editable for this request; **Send** (`Cmd/Ctrl+Enter`) sends them to an
+OpenAI-compatible `/chat/completions` endpoint (LiteLLM, OpenAI, Ollama,
+vLLM, …) as system prompt + user message. The answer appears as plain text
+with a **Copy** button.
+
+To collect several elements, keep the popover open, select the next
+element and press `L` again: its text is appended (separated by `---`) and
+everything is sent in one request. The limit is 200 000 characters.
+
+**Settings** (endpoint URL such as `http://localhost:4000/v1`, API key,
+model, default prompt):
+
+- Proxy / app: the "LLM (send page text)" section on the start page
+  (`/__uce/#llm-settings`; "Open settings" in the popover jumps there). They
+  are stored in `~/.config/nudgit/settings.json` (`$XDG_CONFIG_HOME`,
+  `%APPDATA%\nudgit\settings.json` on Windows, or `$NUDGIT_CONFIG_DIR`),
+  file mode `0600`, and survive restarts. The request is made by the nudgit
+  server (no CORS issues; the CA certificate from the start page applies), so
+  the API key never reaches the browser.
+- Extension: the extension's options page ("Open settings" in the popover,
+  or *Extension options* in Chrome). Stored in `chrome.storage.local`; the
+  service worker makes the request, the page never sees the key. It asks
+  for a streamed answer (`stream: true`, endpoints that ignore it still
+  work), because Chrome stops a service worker whose response takes longer
+  than 30 s to start; very slow answers may still be cut off on Chrome < 110.
+  Only real clicks/keys can send: a script on the page cannot trigger Send.
+
+Changing the endpoint URL drops a saved API key unless you enter it again,
+so a key is never sent to an endpoint other than the one it was entered for.
 
 ### Change list
 
@@ -320,9 +358,13 @@ can reach it can browse the target app through it (without its CSP /
 X-Frame-Options), switch the target and write `ui-changes.md`, so only expose
 it on a trusted network.
 
-Cross-origin requests to `/__uce/*` (export, target, forward-host, quit) are rejected: the
-proxy checks the `Origin`/`Sec-Fetch-Site` headers and only accepts requests
-from its own origin.
+Cross-origin requests to `/__uce/*` (export, target, forward-host, quit,
+settings, llm) are rejected: the proxy checks the `Origin`/`Sec-Fetch-Site`
+headers and only accepts requests from its own origin. `/__uce/settings` and
+`/__uce/llm` additionally require the `Host` header to be a loopback name or
+an IP address (no DNS rebinding). Note that the target app's own scripts run
+on the proxy origin, so a malicious target page could use your configured
+LLM endpoint the same way it could already write `ui-changes.md`.
 
 ## Languages
 

@@ -11,6 +11,7 @@ import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { detectExtensionMode, downloadViaExtension, notifyVisibility } from '../src/overlay/extension.js';
+import { createTransport } from '../src/overlay/actions/llm.js';
 
 const OVERLAY_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/overlay');
 
@@ -334,5 +335,63 @@ test('Record: a failed attach shows an error toast and stays off', async () => {
     const toast = env.host.shadowRoot.querySelector('.uce-toast');
     assert.match(String(toast.textContent), /Cannot attach/);
     assert.ok(toast.classList.contains('uce-error'));
+  });
+});
+
+test('LLM: the quick icon and L talk to the service worker (settings, send, open options); the key never reaches the page', async () => {
+  await withExtensionOverlay(async (env) => {
+    env.respond((msg) => {
+      if (msg.type === 'nudgit:llm-settings') {
+        return { ok: true, llm: { baseUrl: 'http://localhost:4000/v1', model: 'm', prompt: 'Summarize:', hasApiKey: true, configured: true } };
+      }
+      if (msg.type === 'nudgit:llm') return { ok: true, content: '<b>answer</b>' };
+      return { ok: true };
+    });
+    const shadow = /** @type {ShadowRoot} */ (env.host.shadowRoot);
+    env.ctx.setMode('edit');
+    env.ctx.setSelection(env.window.document.getElementById('save-btn'));
+    assert.ok(shadow.querySelector('.uce-quick [data-quick="llm"]'), 'extension mode adds the LLM quick icon');
+
+    env.window.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }));
+    const popover = /** @type {HTMLElement} */ (shadow.querySelector('.uce-llm-popover'));
+    assert.ok(popover, 'L opens the LLM popover');
+    await tick();
+    const [textArea, promptArea] = /** @type {HTMLTextAreaElement[]} */ ([...popover.querySelectorAll('textarea')]);
+    assert.equal(textArea.value, 'Speichern');
+    assert.equal(promptArea.value, 'Summarize:');
+
+    // the page can reach the open shadow root: a script-made click or
+    // Cmd+Enter (isTrusted false) must not spend the user's key
+    const send = /** @type {HTMLButtonElement} */ (popover.querySelector('.uce-popover-actions .uce-primary'));
+    send.click();
+    promptArea.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+    await tick();
+    assert.equal(env.sent.filter((m) => m.type === 'nudgit:llm').length, 0, 'untrusted events do not send');
+
+    // what a real Send hands to the worker, and what comes back
+    const transport = createTransport({ extensionMode: true });
+    const res = await transport.send('Speichern', 'Summarize:');
+    assert.deepEqual(env.sent.find((m) => m.type === 'nudgit:llm'), { type: 'nudgit:llm', text: 'Speichern', prompt: 'Summarize:' });
+    assert.deepEqual(res, { ok: true, content: '<b>answer</b>' });
+  });
+});
+
+test('LLM: not configured → Send disabled, "Open settings" asks the worker to open the options page', async () => {
+  await withExtensionOverlay(async (env) => {
+    env.respond((msg) =>
+      msg.type === 'nudgit:llm-settings'
+        ? { ok: true, llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false } }
+        : { ok: true },
+    );
+    const shadow = /** @type {ShadowRoot} */ (env.host.shadowRoot);
+    env.ctx.setMode('edit');
+    env.ctx.setSelection(env.window.document.getElementById('save-btn'));
+    env.window.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }));
+    const popover = /** @type {HTMLElement} */ (shadow.querySelector('.uce-llm-popover'));
+    await tick();
+    assert.equal(/** @type {HTMLButtonElement} */ (popover.querySelector('.uce-popover-actions .uce-primary')).disabled, true);
+    /** @type {HTMLButtonElement} */ (popover.querySelector('.uce-llm-notconfigured button')).click();
+    await tick();
+    assert.ok(env.sent.some((m) => m.type === 'nudgit:open-options'));
   });
 });

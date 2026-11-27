@@ -36,6 +36,12 @@ const STYLE = `
     border: 1px solid rgba(127,127,127,0.4); background: transparent; color: inherit;
   }
   input[type="text"]:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
+  input[type="password"], textarea {
+    width: 100%; padding: 10px 12px; font-size: 14px; border-radius: 8px;
+    border: 1px solid rgba(127,127,127,0.4); background: transparent; color: inherit;
+  }
+  textarea { font-family: inherit; resize: vertical; min-height: 90px; }
+  input[type="password"]:focus, textarea:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
   button {
     cursor: pointer; border: none; border-radius: 8px; font-size: 14px;
     font-family: inherit; padding: 10px 16px;
@@ -102,6 +108,14 @@ const STYLE = `
     opacity: 0.6; padding: 2px 7px; font-size: 14px; line-height: 1; border: none;
   }
   .uce-update-dismiss:hover { opacity: 1; }
+  .uce-llm { margin-top: 22px; padding-top: 14px; border-top: 1px solid rgba(127,127,127,0.25); }
+  .uce-llm summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+  label.uce-check {
+    display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 12px;
+  }
+  label.uce-check[hidden] { display: none; }
+  .uce-llm-status { min-height: 16px; margin-top: 8px; font-size: 12px; }
+  .uce-llm-status[data-error="1"] { color: #c0392b; }
 `;
 
 const SCRIPT = `
@@ -135,7 +149,21 @@ const SCRIPT = `
       },
       viewRelease: 'View release',
       downloadMacApp: 'Download macOS app',
-      dismissUpdate: 'Dismiss'
+      dismissUpdate: 'Dismiss',
+      llmTitle: 'LLM (send page text)',
+      llmUrlLabel: 'Endpoint URL',
+      llmUrlHint: 'OpenAI-compatible, e.g. LiteLLM',
+      llmKeyLabel: 'API key',
+      llmKeySaved: 'saved – leave empty to keep',
+      llmKeyRemove: 'Remove key',
+      llmModelLabel: 'Model',
+      llmPromptLabel: 'Prompt',
+      llmPromptPlaceholder: 'Summarize the following reviews…',
+      llmSaveBtn: 'Save',
+      llmSaved: 'Saved',
+      llmLoadError: 'Could not load the LLM settings.',
+      llmKeyNote: 'Changing the endpoint requires re-entering the API key.',
+      llmFileHint: function (file) { return 'Stored in ' + file + '.'; }
     },
     de: {
       title: 'nudgit',
@@ -165,7 +193,21 @@ const SCRIPT = `
       },
       viewRelease: 'Release ansehen',
       downloadMacApp: 'macOS-App laden',
-      dismissUpdate: 'Schließen'
+      dismissUpdate: 'Schließen',
+      llmTitle: 'LLM (Seitentext senden)',
+      llmUrlLabel: 'Endpunkt-URL',
+      llmUrlHint: 'OpenAI-kompatibel, z. B. LiteLLM',
+      llmKeyLabel: 'API-Schlüssel',
+      llmKeySaved: 'gespeichert – leer lassen zum Beibehalten',
+      llmKeyRemove: 'Schlüssel entfernen',
+      llmModelLabel: 'Modell',
+      llmPromptLabel: 'Prompt',
+      llmPromptPlaceholder: 'Fasse die folgenden Bewertungen zusammen…',
+      llmSaveBtn: 'Speichern',
+      llmSaved: 'Gespeichert',
+      llmLoadError: 'LLM-Einstellungen konnten nicht geladen werden.',
+      llmKeyNote: 'Nach einer Änderung des Endpunkts muss der API-Schlüssel neu eingegeben werden.',
+      llmFileHint: function (file) { return 'Gespeichert in ' + file + '.'; }
     }
   };
   var LANG_KEY = 'uce-lang';
@@ -202,6 +244,24 @@ const SCRIPT = `
   var updateLinkEl = document.getElementById('uce-update-link');
   var updateDownloadEl = document.getElementById('uce-update-download');
   var updateDismissBtn = document.getElementById('uce-update-dismiss');
+  var llmDetailsEl = document.getElementById('llm-settings');
+  var llmSummaryEl = document.getElementById('uce-llm-summary');
+  var llmForm = document.getElementById('uce-llm-form');
+  var llmUrlLabelEl = document.getElementById('uce-llm-url-label');
+  var llmUrlInput = document.getElementById('uce-llm-url');
+  var llmUrlHintEl = document.getElementById('uce-llm-url-hint');
+  var llmKeyLabelEl = document.getElementById('uce-llm-key-label');
+  var llmKeyInput = document.getElementById('uce-llm-key');
+  var llmClearRowEl = document.getElementById('uce-llm-clear-row');
+  var llmClearInput = document.getElementById('uce-llm-clear');
+  var llmClearLabelEl = document.getElementById('uce-llm-clear-label');
+  var llmModelLabelEl = document.getElementById('uce-llm-model-label');
+  var llmModelInput = document.getElementById('uce-llm-model');
+  var llmPromptLabelEl = document.getElementById('uce-llm-prompt-label');
+  var llmPromptInput = document.getElementById('uce-llm-prompt');
+  var llmFileHintEl = document.getElementById('uce-llm-file-hint');
+  var llmSaveBtn = document.getElementById('uce-llm-save');
+  var llmStatusEl = document.getElementById('uce-llm-status');
 
   var lang = 'en';
   var updateInfo = null;
@@ -243,6 +303,16 @@ const SCRIPT = `
     langDeBtn.classList.toggle('uce-lang-active', lang === 'de');
     renderRecent();
     applyUpdateBanner();
+    llmSummaryEl.textContent = s.llmTitle;
+    llmUrlLabelEl.textContent = s.llmUrlLabel;
+    llmUrlHintEl.textContent = s.llmUrlHint;
+    llmKeyLabelEl.textContent = s.llmKeyLabel;
+    llmClearLabelEl.textContent = s.llmKeyRemove;
+    llmModelLabelEl.textContent = s.llmModelLabel;
+    llmPromptLabelEl.textContent = s.llmPromptLabel;
+    llmPromptInput.placeholder = s.llmPromptPlaceholder;
+    llmSaveBtn.textContent = s.llmSaveBtn;
+    renderLlm();
   }
 
   // Same rule as siteOf() in server.js: hosts sharing the last two DNS labels of
@@ -561,11 +631,100 @@ const SCRIPT = `
       });
   });
 
+  // LLM settings (endpoint, API key, model, prompt): stored on disk by the
+  // proxy (GET/POST /__uce/settings). The API key is never sent back to the
+  // page; the server only reports hasApiKey.
+  var llmHasKey = false;
+  var llmFile = '';
+  var llmStatus = null; // { error: boolean, text?: string, key?: string }
+
+  function renderLlm() {
+    var s = STRINGS[lang] || STRINGS.en;
+    llmKeyInput.placeholder = llmHasKey ? s.llmKeySaved : '';
+    llmClearRowEl.hidden = !llmHasKey;
+    llmFileHintEl.textContent = (llmFile ? s.llmFileHint(llmFile) + ' ' : '') + s.llmKeyNote;
+    llmStatusEl.textContent = llmStatus ? (llmStatus.key ? s[llmStatus.key] : llmStatus.text) : '';
+    llmStatusEl.setAttribute('data-error', llmStatus && llmStatus.error ? '1' : '0');
+  }
+
+  function fillLlm(data) {
+    var llm = data.llm;
+    llmUrlInput.value = typeof llm.baseUrl === 'string' ? llm.baseUrl : '';
+    llmModelInput.value = typeof llm.model === 'string' ? llm.model : '';
+    llmPromptInput.value = typeof llm.prompt === 'string' ? llm.prompt : '';
+    llmKeyInput.value = '';
+    llmClearInput.checked = false;
+    llmHasKey = llm.hasApiKey === true;
+    llmFile = typeof data.file === 'string' ? data.file : '';
+  }
+
+  function loadLlm() {
+    fetch('/__uce/settings')
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) {
+        if (!data || !data.llm) throw new Error('invalid settings response');
+        fillLlm(data);
+        renderLlm();
+      })
+      .catch(function () {
+        llmStatus = { error: true, key: 'llmLoadError' };
+        renderLlm();
+      });
+  }
+
+  function saveLlm() {
+    var s = STRINGS[lang] || STRINGS.en;
+    var llm = { baseUrl: llmUrlInput.value.trim(), model: llmModelInput.value.trim(), prompt: llmPromptInput.value };
+    var key = llmKeyInput.value.trim();
+    if (key) llm.apiKey = key;
+    else if (llmClearInput.checked) llm.clearApiKey = true;
+    llmSaveBtn.disabled = true;
+    llmStatus = null;
+    renderLlm();
+    fetch('/__uce/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ llm: llm }),
+    })
+      .then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok, data: data }; });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.data || !result.data.llm) {
+          llmStatus = { error: true, text: (result.data && result.data.error) || s.errUnknown };
+        } else {
+          fillLlm(result.data);
+          llmStatus = { error: false, key: 'llmSaved' };
+        }
+      })
+      .catch(function () {
+        llmStatus = { error: true, key: 'errUnreachable' };
+      })
+      .then(function () {
+        llmSaveBtn.disabled = false;
+        renderLlm();
+      });
+  }
+
+  // A separate form, so Enter in these fields saves the settings instead of
+  // submitting the "Open target" form.
+  llmForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    saveLlm();
+  });
+
+  function openLlmFromHash() {
+    if (location.hash === '#llm-settings') llmDetailsEl.open = true;
+  }
+  window.addEventListener('hashchange', openLlmFromHash);
+  openLlmFromHash();
+
   langEnBtn.addEventListener('click', function () { setLang('en'); });
   langDeBtn.addEventListener('click', function () { setLang('de'); });
 
   applyLang(pickInitialLang());
   fetchUpdate();
+  loadLlm();
 })();
 `;
 
@@ -631,6 +790,24 @@ export function launcherHtml(state) {
       <button type="submit" class="uce-primary" id="uce-open">Open</button>
     </form>
     <ul class="uce-recent" id="uce-recent"></ul>
+    <details class="uce-llm" id="llm-settings">
+      <summary id="uce-llm-summary">LLM (send page text)</summary>
+      <form id="uce-llm-form" autocomplete="off">
+        <label for="uce-llm-url" id="uce-llm-url-label">Endpoint URL</label>
+        <input type="text" id="uce-llm-url" name="baseUrl" autocomplete="off" spellcheck="false" placeholder="http://localhost:4000/v1">
+        <div class="uce-pickdir-hint" id="uce-llm-url-hint">OpenAI-compatible, e.g. LiteLLM</div>
+        <label for="uce-llm-key" id="uce-llm-key-label">API key</label>
+        <input type="password" id="uce-llm-key" name="apiKey" autocomplete="off" spellcheck="false">
+        <label class="uce-check" id="uce-llm-clear-row" hidden><input type="checkbox" id="uce-llm-clear"><span id="uce-llm-clear-label">Remove key</span></label>
+        <label for="uce-llm-model" id="uce-llm-model-label">Model</label>
+        <input type="text" id="uce-llm-model" name="model" autocomplete="off" spellcheck="false" placeholder="gpt-4o-mini">
+        <label for="uce-llm-prompt" id="uce-llm-prompt-label">Prompt</label>
+        <textarea id="uce-llm-prompt" name="prompt" rows="5" placeholder="Summarize the following reviews…"></textarea>
+        <div class="uce-pickdir-hint" id="uce-llm-file-hint"></div>
+        <button type="submit" class="uce-primary" id="uce-llm-save">Save</button>
+        <div class="uce-llm-status" id="uce-llm-status" data-error="0"></div>
+      </form>
+    </details>
     <button type="button" class="uce-quit" id="uce-quit">Quit</button>
     <div class="uce-state">
       <div><span id="uce-state-target-label">Current target</span>: <span id="uce-state-target"></span></div>

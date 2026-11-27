@@ -84,6 +84,8 @@ test('buildExtension assembles extension/ + overlay/ with the package version an
     assert.equal(manifest.version, pkg.version);
     assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage', 'downloads', 'debugger']);
     assert.equal(manifest.host_permissions, undefined, 'no host permissions');
+    assert.deepEqual(manifest.optional_host_permissions, ['http://*/*', 'https://*/*'], 'LLM endpoint access is requested at runtime');
+    assert.deepEqual(manifest.options_ui, { page: 'options/options.html', open_in_tab: true });
     assert.equal(manifest.background.service_worker, 'service-worker.js');
     assert.equal(manifest.background.type, 'module');
     assert.equal(manifest.commands['toggle-nudgit'].suggested_key.default, 'Alt+Shift+N');
@@ -99,7 +101,7 @@ test('buildExtension assembles extension/ + overlay/ with the package version an
 
     // files
     const files = listFiles(outDir);
-    for (const rel of ['manifest.json', 'service-worker.js', 'content/loader.js', 'overlay/index.js', 'overlay/extension.js', 'overlay/actions/text.js']) {
+    for (const rel of ['manifest.json', 'service-worker.js', 'llm.js', 'content/loader.js', 'options/options.html', 'options/options.js', 'options/options.css', 'overlay/index.js', 'overlay/extension.js', 'overlay/actions/text.js']) {
       assert.ok(files.includes(rel), `${rel} in the build`);
     }
     const srcOverlay = listFiles(path.join(REPO, 'src/overlay')).map((f) => `overlay/${f}`);
@@ -140,6 +142,15 @@ test('validateExtension rejects a build with a missing or unfilled piece', () =>
     fs.rmSync(path.join(outDir, 'content/loader.js'));
     assert.throws(() => validateExtension(outDir), /loader/);
     fs.cpSync(path.join(REPO, 'extension/content/loader.js'), path.join(outDir, 'content/loader.js'));
+
+    fs.rmSync(path.join(outDir, 'options/options.html'));
+    assert.throws(() => validateExtension(outDir), /options\/options\.html/);
+    fs.cpSync(path.join(REPO, 'extension/options/options.html'), path.join(outDir, 'options/options.html'));
+
+    fs.rmSync(path.join(outDir, 'llm.js'));
+    assert.throws(() => validateExtension(outDir), /llm\.js/);
+    fs.cpSync(path.join(REPO, 'extension/llm.js'), path.join(outDir, 'llm.js'));
+    validateExtension(outDir);
 
     fs.writeFileSync(manifestPath, good.replace(`"version": "${pkg.version}"`, '"version": "0.0.0"'));
     assert.throws(() => validateExtension(outDir), /version/);

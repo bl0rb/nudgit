@@ -12,12 +12,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 import { injectScript, injectHeadScript } from './inject.js';
 import { stripSecurityHeaders, rewriteLocation, rewriteSetCookie, rewriteFwdLocation } from './headers.js';
 import { launcherHtml } from './launcher.js';
 import { pickLang, messages } from './i18n.js';
+import { defaultSettingsFile, loadSettings, saveSettings } from './settings.js';
+import { chatCompletion } from './llm.js';
 
 /** Launcher icons served under /__uce/static/ (whitelist → content type). */
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'static');
@@ -34,6 +37,13 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_OVERLAY_DIR = path.join(REPO_ROOT, 'src', 'overlay');
 const MAX_EXPORT_BYTES = 5 * 1024 * 1024;
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+/** Body limit for POST /__uce/llm (page text can be large). */
+const MAX_LLM_BODY_BYTES = 1024 * 1024;
+const MAX_LLM_TEXT_CHARS = 200000;
+const MAX_MODEL_CHARS = 200;
+const MAX_PROMPT_CHARS = 20000;
+const MAX_API_KEY_CHARS = 4096;
+const DEFAULT_LLM_TIMEOUT_MS = 120000;
 const REACHABILITY_TIMEOUT_MS = 700;
 const UPDATE_CHECK_TIMEOUT_MS = 4000;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
@@ -46,6 +56,7 @@ const FWD_PATH_RE = /^\/__uce\/fwd\/(https?|wss?)\/([^/]+)(\/.*)?$/;
  * Create the nudgit proxy server. The caller is responsible for calling `.listen(...)`.
  *
  * @param {{ target?: string, out?: string, overlayDir?: string, onQuit?: () => void, forwardHosts?: string[],
+ *   settingsFile?: string, llmTimeoutMs?: number,
  *   pickDirectory?: (opts: { title?: string, startDir?: string }) => Promise<{path: string}|{cancelled: true}>,
  *   updateCheck?: false | (() => Promise<{current: string, latest: string, url: string, downloadUrl?: string}|null>) }} [options]
  *   `target` is the full target URL (e.g. http://localhost:8787/admin). When
@@ -66,9 +77,23 @@ const FWD_PATH_RE = /^\/__uce\/fwd\/(https?|wss?)\/([^/]+)(\/.*)?$/;
  *   `forwardHosts` lists extra hostnames (e.g. a remote dev API) the fwd route
  *   may forward to, in addition to loopback hosts, the target's hostname and its site;
  *   the launcher can replace the list at runtime via POST /__uce/target.
+ *   `settingsFile` is the persistent settings JSON (LLM endpoint for POST
+ *   /__uce/llm; default: `defaultSettingsFile()` in the user's config dir). It is
+ *   only read/written when a settings or LLM route is used.
+ *   `llmTimeoutMs` caps each upstream LLM request (default 120 s).
  * @returns {import('http').Server}
  */
-export function createProxy({ target, out, overlayDir, onQuit, pickDirectory, updateCheck, forwardHosts = [] } = {}) {
+export function createProxy({
+  target,
+  out,
+  overlayDir,
+  onQuit,
+  pickDirectory,
+  updateCheck,
+  forwardHosts = [],
+  settingsFile,
+  llmTimeoutMs = DEFAULT_LLM_TIMEOUT_MS,
+} = {}) {
   /** @type {URL|null} */
   let currentTargetUrl = target ? new URL(target) : null;
   let currentOut = path.resolve(out || path.join(process.cwd(), 'ui-changes.md'));
@@ -79,6 +104,9 @@ export function createProxy({ target, out, overlayDir, onQuit, pickDirectory, up
   const pickDirFn = pickDirectory || defaultPickDirectory;
   const canPickDir = pickDirectory ? true : isPickDirSupported();
   let pickDirBusy = false;
+  const resolvedSettingsFile = path.resolve(settingsFile || defaultSettingsFile());
+  /** Serializes settings read-modify-write cycles (concurrent POST /__uce/settings). */
+  let settingsQueue = Promise.resolve();
 
   const updateCheckEnabled = typeof updateCheck === 'function';
   /** @type {Promise<{current: string, latest: string, url: string, downloadUrl?: string}|null>} */
@@ -183,6 +211,25 @@ export function createProxy({ target, out, overlayDir, onQuit, pickDirectory, up
       if (req.method !== 'POST') return notFound(req, res);
       if (isCrossOriginPost(req, proxyOrigin)) return forbidden(req, res);
       return handleExport(req, res);
+    }
+    if ((parsedUrl.pathname === '/__uce/settings' || parsedUrl.pathname === '/__uce/llm') && !isDirectHost(req.headers.host)) {
+      // DNS rebinding: another site's name resolved to this server must not
+      // reach the stored LLM key/settings (its Origin would match its Host).
+      return forbidden(req, res);
+    }
+    if (parsedUrl.pathname === '/__uce/settings') {
+      if (req.method === 'GET') {
+        if (req.headers['sec-fetch-site'] === 'cross-site') return forbidden(req, res);
+        return sendJson(res, 200, publicSettings(loadSettings(resolvedSettingsFile)));
+      }
+      if (req.method !== 'POST') return notFound(req, res);
+      if (isCrossOriginPost(req, proxyOrigin)) return forbidden(req, res);
+      return handleSaveSettings(req, res);
+    }
+    if (parsedUrl.pathname === '/__uce/llm') {
+      if (req.method !== 'POST') return notFound(req, res);
+      if (isCrossOriginPost(req, proxyOrigin)) return forbidden(req, res);
+      return handleLlm(req, res);
     }
     if (parsedUrl.pathname === '/__uce/target') {
       if (req.method !== 'POST') return notFound(req, res);
@@ -368,6 +415,121 @@ export function createProxy({ target, out, overlayDir, onQuit, pickDirectory, up
       clearTimeout(timer);
       sendJson(res, 200, { update: info, checked: true });
     });
+  }
+
+  /**
+   * Settings as served to the browser: never includes the API key itself.
+   * @param {import('./settings.js').Settings} settings
+   */
+  function publicSettings(settings) {
+    const { baseUrl, model, prompt, apiKey } = settings.llm;
+    return {
+      llm: { baseUrl, model, prompt, hasApiKey: apiKey !== '', configured: baseUrl !== '' && model !== '' },
+      file: resolvedSettingsFile,
+    };
+  }
+
+  /**
+   * Updates the stored LLM settings. Absent fields keep their value. The API key
+   * is dropped when the endpoint changes without a new key, so a key is never
+   * sent to an endpoint other than the one it was entered for.
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   */
+  function handleSaveSettings(req, res) {
+    const t = messages(pickLang(req.headers['accept-language']));
+    readJsonBody(req, (err, data) => {
+      const input = !err && data && typeof data.llm === 'object' && data.llm ? data.llm : null;
+      if (!input) return sendJson(res, 400, { error: t.invalidRequest });
+      for (const key of ['baseUrl', 'model', 'prompt', 'apiKey']) {
+        if (input[key] !== undefined && typeof input[key] !== 'string') return sendJson(res, 400, { error: t.invalidRequest });
+      }
+      /** @type {string|undefined} */
+      let baseUrl;
+      if (input.baseUrl !== undefined) {
+        baseUrl = input.baseUrl.trim();
+        if (baseUrl) {
+          let parsed;
+          try {
+            parsed = new URL(baseUrl);
+          } catch {
+            return sendJson(res, 400, { error: t.settingsInvalidBaseUrl });
+          }
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return sendJson(res, 400, { error: t.settingsInvalidBaseUrl });
+          }
+          // "/chat/completions" is appended to the path; credentials belong in the API key
+          if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+            return sendJson(res, 400, { error: t.settingsInvalidBaseUrl });
+          }
+          baseUrl = baseUrl.replace(/\/+$/, '');
+        }
+      }
+      const model = input.model === undefined ? undefined : input.model.trim();
+      if (model !== undefined && model.length > MAX_MODEL_CHARS) return sendJson(res, 400, { error: t.settingsModelTooLong });
+      const prompt = input.prompt === undefined ? undefined : input.prompt.trim();
+      if (prompt !== undefined && prompt.length > MAX_PROMPT_CHARS) return sendJson(res, 400, { error: t.settingsPromptTooLong });
+      const apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
+      if (apiKey.length > MAX_API_KEY_CHARS) return sendJson(res, 400, { error: t.settingsApiKeyTooLong });
+
+      settingsQueue = settingsQueue.then(async () => {
+        const current = loadSettings(resolvedSettingsFile);
+        const next = { ...current.llm };
+        if (baseUrl !== undefined) next.baseUrl = baseUrl;
+        if (model !== undefined) next.model = model;
+        if (prompt !== undefined) next.prompt = prompt;
+        if (apiKey) next.apiKey = apiKey;
+        else if (input.clearApiKey === true || next.baseUrl !== current.llm.baseUrl) next.apiKey = '';
+        const settings = { ...current, llm: next };
+        try {
+          await saveSettings(resolvedSettingsFile, settings);
+        } catch {
+          return sendJson(res, 500, { error: t.settingsWriteFailed });
+        }
+        sendJson(res, 200, publicSettings(settings));
+      });
+    });
+  }
+
+  /**
+   * Sends page text to the configured OpenAI-compatible endpoint and answers
+   * with the completion. The API key stays server-side.
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   */
+  function handleLlm(req, res) {
+    const t = messages(pickLang(req.headers['accept-language']));
+    readJsonBody(
+      req,
+      (err, data) => {
+        if (err) {
+          if (/** @type {any} */ (err).code === 'EBODYTOOLARGE') return sendJson(res, 413, { error: t.llmTextTooLong });
+          return sendJson(res, 400, { error: t.invalidRequest });
+        }
+        const text = typeof data?.text === 'string' ? data.text.trim() : '';
+        if (!text) return sendJson(res, 400, { error: t.llmNoText });
+        if (text.length > MAX_LLM_TEXT_CHARS) return sendJson(res, 413, { error: t.llmTextTooLong });
+        const { llm } = loadSettings(resolvedSettingsFile);
+        if (!llm.baseUrl || !llm.model) return sendJson(res, 400, { error: t.llmNotConfigured, notConfigured: true });
+        const prompt = (typeof data.prompt === 'string' ? data.prompt : llm.prompt).trim();
+        chatCompletion({
+          baseUrl: llm.baseUrl,
+          apiKey: llm.apiKey,
+          model: llm.model,
+          prompt,
+          text,
+          tlsOptions,
+          timeoutMs: llmTimeoutMs,
+        }).then(
+          (result) => sendJson(res, 200, { content: result.content, model: result.model, usage: result.usage }),
+          (error) => {
+            if (error && error.code === 'ETIMEDOUT') return sendJson(res, 504, { error: t.llmTimeout });
+            sendJson(res, 502, { error: t.llmRequestFailed(error && error.message ? error.message : String(error)) });
+          },
+        );
+      },
+      MAX_LLM_BODY_BYTES,
+    );
   }
 
   /** @param {import('http').IncomingMessage} req @param {import('http').ServerResponse} res */
@@ -753,6 +915,23 @@ export function createProxy({ target, out, overlayDir, onQuit, pickDirectory, up
 }
 
 /**
+ * Whether a request's Host header names this server directly: a loopback name
+ * or any IP literal (only DNS names can be rebound to it).
+ * @param {string|undefined} hostHeader
+ * @returns {boolean}
+ */
+function isDirectHost(hostHeader) {
+  if (typeof hostHeader !== 'string' || !hostHeader) return false;
+  let hostname;
+  try {
+    hostname = new URL(`http://${hostHeader}`).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  return isLoopbackHost(hostname) || net.isIP(hostname) !== 0;
+}
+
+/**
  * @param {string} hostname
  * @returns {boolean}
  */
@@ -867,8 +1046,9 @@ function forbidden(req, res) {
 /**
  * @param {import('http').IncomingMessage} req
  * @param {(err: Error|null, data?: any) => void} cb
+ * @param {number} [maxBytes] body size limit; exceeding it yields an error with code 'EBODYTOOLARGE'
  */
-function readJsonBody(req, cb) {
+function readJsonBody(req, cb, maxBytes = MAX_JSON_BODY_BYTES) {
   /** @type {Buffer[]} */
   const chunks = [];
   let total = 0;
@@ -876,9 +1056,9 @@ function readJsonBody(req, cb) {
   req.on('data', (chunk) => {
     if (rejected) return;
     total += chunk.length;
-    if (total > MAX_JSON_BODY_BYTES) {
+    if (total > maxBytes) {
       rejected = true;
-      cb(new Error('body too large'));
+      cb(Object.assign(new Error('body too large'), { code: 'EBODYTOOLARGE' }));
       req.destroy();
       return;
     }

@@ -43,8 +43,11 @@ export function validateExtension(dir) {
     manifest.background && manifest.background.service_worker,
     ...Object.values(manifest.icons || {}),
     ...Object.values((manifest.action && manifest.action.default_icon) || {}),
+    ...(manifest.options_ui ? [manifest.options_ui.page] : []),
+    ...(manifest.options_page ? [manifest.options_page] : []),
     // not in the manifest, but loaded at runtime by the service worker / loader
     'content/loader.js',
+    'llm.js',
     'overlay/index.js',
   ];
   for (const file of files) {

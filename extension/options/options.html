@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nudgit – LLM settings</title>
+  <link rel="stylesheet" href="options.css">
+  <script type="module" src="options.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 data-i18n="title"></h1>
+      <button type="button" id="lang" class="lang"></button>
+    </header>
+    <p class="intro" data-i18n="intro"></p>
+    <form id="form" novalidate>
+      <label for="baseUrl" data-i18n="baseUrl"></label>
+      <input id="baseUrl" name="baseUrl" type="url" placeholder="http://localhost:4000/v1" autocomplete="off" spellcheck="false">
+      <p class="hint" data-i18n="baseUrlHint"></p>
+
+      <label for="apiKey" data-i18n="apiKey"></label>
+      <div class="row">
+        <input id="apiKey" name="apiKey" type="password" autocomplete="off" spellcheck="false">
+        <button type="button" id="removeKey" hidden></button>
+      </div>
+      <p class="hint" id="keyHint"></p>
+
+      <label for="model" data-i18n="model"></label>
+      <input id="model" name="model" type="text" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false">
+
+      <label for="prompt" data-i18n="prompt"></label>
+      <textarea id="prompt" name="prompt" rows="8"></textarea>
+      <p class="hint" data-i18n="promptHint"></p>
+
+      <div class="actions">
+        <button type="submit" id="save" class="primary"></button>
+        <span id="status" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

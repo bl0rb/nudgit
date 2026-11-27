@@ -44,7 +44,7 @@ export function createSelection(ctx) {
   const hoverBoxEl = createBox(doc, 'uce-hoverbox');
   const selectionBoxEl = createBox(doc, 'uce-selectionbox');
   const dnd = createDragDrop(ctx);
-  const quickEl = createQuickActions(doc);
+  const quickEl = createQuickActions(doc, ctx.proxyMode || ctx.extensionMode);
 
   /** @type {Element|null} */
   let hoveredEl = null;
@@ -67,7 +67,7 @@ export function createSelection(ctx) {
     }
   }
 
-  // --- quick actions at the selection: rename, move (drag handle), comment ---
+  // --- quick actions at the selection: rename, move (drag handle), comment, llm ---
   quickEl.addEventListener('pointerdown', (e) => {
     const btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-quick]'));
     const sel = ctx.getSelection();
@@ -81,12 +81,12 @@ export function createSelection(ctx) {
       return;
     }
   });
-  // rename/comment fire on click, so pointerdown and pointerup both stay on the bar
+  // rename/comment/llm fire on click, so pointerdown and pointerup both stay on the bar
   quickEl.addEventListener('click', (e) => {
     const btn = /** @type {HTMLElement|null} */ (/** @type {Element} */ (e.target).closest('[data-quick]'));
     const sel = ctx.getSelection();
     if (!btn || !sel || btn.dataset.quick === 'move') return;
-    runAction(btn.dataset.quick === 'rename' ? 'text' : 'comment', ctx, sel, e);
+    runAction(btn.dataset.quick === 'rename' ? 'text' : String(btn.dataset.quick), ctx, sel, e);
     updateBoxes();
   });
   quickEl.addEventListener('pointermove', (e) => {
@@ -146,7 +146,10 @@ export function createSelection(ctx) {
     // Enter/Space have a native "activate" behaviour on a focused
     // button-like control (e.g. tabbing to "Undo" and pressing
     // Enter) — never hijack that for the page-selection shortcut.
-    const key = /** @type {KeyboardEvent} */ (e).key;
+    const ke = /** @type {KeyboardEvent} */ (e);
+    const key = ke.key;
+    // the LLM popover's own keys (Esc closes it, not the selection)
+    if (key === 'Escape' && target.closest('.uce-llm-popover')) return true;
     return key === 'Enter' || key === ' ';
   }
 
@@ -254,6 +257,10 @@ export function createSelection(ctx) {
       runAction('comment', ctx, sel, e);
       return;
     }
+    if ((e.key === 'l' || e.key === 'L') && (ctx.proxyMode || ctx.extensionMode)) {
+      runAction('llm', ctx, sel, e);
+      return;
+    }
   }
 
   /** @param {Event} e */
@@ -314,7 +321,13 @@ export function createSelection(ctx) {
         return;
       }
       const el = resolveTarget(e);
-      if (el) ctx.setSelection(el);
+      if (el) {
+        // edit mode cancels mousedown, so focus would stay in the LLM popover
+        // and swallow L/C/Delete meant for the new selection
+        const active = ctx.shadow.activeElement;
+        if (active && active.closest('.uce-llm-popover')) /** @type {HTMLElement} */ (active).blur();
+        ctx.setSelection(el);
+      }
       return;
     }
     if (e.type === 'dblclick') {
@@ -360,11 +373,13 @@ function createBox(doc, className) {
 /**
  * Small icon bar attached to the selection box. The titles are read via
  * `t()` here (not as a module-level constant) so they pick up the language
- * in effect when the overlay initializes.
+ * in effect when the overlay initializes. The LLM action needs the proxy or
+ * the extension (they make the request), so its icon only exists there.
  * @param {Document} doc
+ * @param {boolean} withLlm
  * @returns {HTMLElement}
  */
-function createQuickActions(doc) {
+function createQuickActions(doc, withLlm) {
   const bar = doc.createElement('div');
   bar.className = 'uce-quick';
   bar.hidden = true;
@@ -373,6 +388,9 @@ function createQuickActions(doc) {
     { kind: 'move', title: t('quick.move'), icon: '<path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/>' },
     { kind: 'comment', title: t('quick.comment'), icon: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
   ];
+  if (withLlm) {
+    quickActions.push({ kind: 'llm', title: t('quick.llm'), icon: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>' });
+  }
   for (const { kind, title, icon } of quickActions) {
     const btn = doc.createElement('button');
     btn.type = 'button';

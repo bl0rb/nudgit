@@ -12,6 +12,7 @@ import { createPositionTracker } from './position-tracker.js';
 import { openPalettePopover } from './palette-popover.js';
 import { openImportPopover } from './import-popover.js';
 import { runAction } from './actions/index.js';
+import { closeLlmPopover } from './actions/llm.js';
 import { detectExtensionMode, downloadViaExtension, notifyVisibility, createClickRecorder } from './extension.js';
 import { t } from './i18n.js';
 
@@ -191,6 +192,7 @@ function initOverlay() {
       if (m !== 'edit') {
         selection = null;
         editingElement = null;
+        closeLlmPopover();
       }
       if (m === 'edit') renderFull();
       else renderUiOnly();
