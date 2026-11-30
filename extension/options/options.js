@@ -3,7 +3,7 @@
 // is never put back into the form; validation and merging live in ../llm.js
 // (shared with the service worker). Plain DOM, text via textContent only.
 
-import { LLM_STORAGE_KEY, endpointOrigin, loadLlmSettings, mergeLlmSettings, normalizeLlmSettings, originPattern } from '../llm.js';
+import { LLM_STORAGE_KEY, MAX_PROMPTS, endpointOrigin, loadLlmSettings, mergeLlmSettings, normalizeLlmSettings, originPattern } from '../llm.js';
 
 /** @typedef {'en'|'de'} Lang */
 
@@ -22,8 +22,12 @@ const MESSAGES = {
     keyHintSaved: 'A key is saved. It is dropped when the endpoint URL changes.',
     removeKey: 'Remove key',
     model: 'Model',
-    prompt: 'Prompt',
-    promptHint: 'Sent as system message before the text. Leave empty to send the text only.',
+    prompts: 'Prompts',
+    promptHint: 'Sent as system message before the text. The first prompt is preselected; the others can be picked when sending. Leave the text empty to send the text only.',
+    promptName: 'Name, e.g. Summary',
+    promptText: 'Summarize the following reviews…',
+    addPrompt: 'Add prompt',
+    removePrompt: 'Remove',
     save: 'Save',
     saving: 'Saving…',
     saved: 'Saved.',
@@ -35,6 +39,8 @@ const MESSAGES = {
     'invalid.baseUrl': 'Enter an http:// or https:// URL (or leave it empty).',
     'invalid.model': 'The model name is too long (max 200 characters).',
     'invalid.prompt': 'The prompt is too long (max 20000 characters).',
+    'invalid.promptName': 'The prompt name is too long (max 100 characters).',
+    'invalid.prompts': 'Too many prompts (max 20).',
     'invalid.apiKey': 'The API key is too long (max 4096 characters).',
     language: 'Language',
   },
@@ -49,8 +55,12 @@ const MESSAGES = {
     keyHintSaved: 'Ein Key ist gespeichert. Er wird verworfen, wenn sich die Endpunkt-URL ändert.',
     removeKey: 'Key entfernen',
     model: 'Modell',
-    prompt: 'Prompt',
-    promptHint: 'Wird als System-Nachricht vor dem Text gesendet. Leer lassen, um nur den Text zu senden.',
+    prompts: 'Prompts',
+    promptHint: 'Wird als System-Nachricht vor dem Text gesendet. Der erste Prompt ist vorausgewählt, die anderen sind beim Senden wählbar. Text leer lassen, um nur den Text zu senden.',
+    promptName: 'Name, z. B. Zusammenfassung',
+    promptText: 'Fasse die folgenden Bewertungen zusammen…',
+    addPrompt: 'Prompt hinzufügen',
+    removePrompt: 'Entfernen',
     save: 'Speichern',
     saving: 'Wird gespeichert…',
     saved: 'Gespeichert.',
@@ -62,6 +72,8 @@ const MESSAGES = {
     'invalid.baseUrl': 'Gib eine http://- oder https://-URL ein (oder lass das Feld leer).',
     'invalid.model': 'Der Modellname ist zu lang (max. 200 Zeichen).',
     'invalid.prompt': 'Der Prompt ist zu lang (max. 20000 Zeichen).',
+    'invalid.promptName': 'Der Prompt-Name ist zu lang (max. 100 Zeichen).',
+    'invalid.prompts': 'Zu viele Prompts (max. 20).',
     'invalid.apiKey': 'Der API-Key ist zu lang (max. 4096 Zeichen).',
     language: 'Sprache',
   },
@@ -95,7 +107,9 @@ function errorText(err) {
 const api = /** @type {any} */ (globalThis).chrome;
 const $ = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
 const form = /** @type {HTMLFormElement} */ ($('form'));
-const fields = { baseUrl: $('baseUrl'), apiKey: $('apiKey'), model: $('model'), prompt: $('prompt') };
+const fields = { baseUrl: $('baseUrl'), apiKey: $('apiKey'), model: $('model') };
+const promptsEl = $('prompts');
+const addPromptBtn = $('addPrompt');
 const removeKeyBtn = $('removeKey');
 const saveBtn = $('save');
 const statusEl = $('status');
@@ -123,6 +137,8 @@ function renderTexts() {
   langBtn.setAttribute('aria-label', t('language'));
   removeKeyBtn.textContent = t('removeKey');
   saveBtn.textContent = t('save');
+  addPromptBtn.textContent = t('addPrompt');
+  renderPromptTexts();
   renderKeyState();
   setStatus(status);
 }
@@ -134,11 +150,76 @@ function renderKeyState() {
   $('keyHint').textContent = hasKey ? t('keyHintSaved') : t('keyHintNone');
 }
 
+/**
+ * One row per preconfigured prompt (name + text); the first one is
+ * preselected in the overlay.
+ * @param {{ name: string, text: string }|null} prompt
+ */
+function addPromptRow(prompt) {
+  const row = document.createElement('div');
+  row.className = 'prompt-row';
+  const head = document.createElement('div');
+  head.className = 'row';
+  const name = document.createElement('input');
+  name.type = 'text';
+  name.className = 'prompt-name';
+  name.maxLength = 100;
+  name.autocomplete = 'off';
+  name.value = prompt ? prompt.name : '';
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'remove-prompt';
+  remove.addEventListener('click', () => {
+    row.remove();
+    if (!promptsEl.children.length) addPromptRow(null);
+    renderPromptTexts();
+  });
+  head.append(name, remove);
+  const text = document.createElement('textarea');
+  text.className = 'prompt-text';
+  text.rows = 5;
+  text.value = prompt ? prompt.text : '';
+  row.append(head, text);
+  promptsEl.append(row);
+  return row;
+}
+
+function renderPromptTexts() {
+  for (const row of promptsEl.children) {
+    const name = row.querySelector('.prompt-name');
+    name.placeholder = t('promptName');
+    name.setAttribute('aria-label', t('promptName'));
+    row.querySelector('.remove-prompt').textContent = t('removePrompt');
+    const text = row.querySelector('.prompt-text');
+    text.placeholder = t('promptText');
+    text.setAttribute('aria-label', t('prompts'));
+  }
+  addPromptBtn.disabled = promptsEl.children.length >= MAX_PROMPTS;
+}
+
+/** @returns {{ name: string, text: string }[]} */
+function readPrompts() {
+  return [...promptsEl.children].map((row) => ({
+    name: row.querySelector('.prompt-name').value,
+    text: row.querySelector('.prompt-text').value,
+  }));
+}
+
+addPromptBtn.addEventListener('click', () => {
+  if (promptsEl.children.length >= MAX_PROMPTS) return;
+  const row = addPromptRow(null);
+  renderPromptTexts();
+  /** @type {HTMLInputElement} */ (row.querySelector('.prompt-name')).focus();
+});
+
 function fillForm() {
   fields.baseUrl.value = stored.baseUrl;
   fields.apiKey.value = ''; // never prefilled
   fields.model.value = stored.model;
-  fields.prompt.value = stored.prompt;
+  promptsEl.replaceChildren();
+  for (const prompt of stored.prompts) addPromptRow(prompt);
+  if (!stored.prompts.length) addPromptRow(null);
+  renderPromptTexts();
   renderKeyState();
 }
 
@@ -165,18 +246,21 @@ function requestPermission(pattern) {
 
 form.addEventListener('submit', (event) => {
   event.preventDefault();
-  for (const el of Object.values(fields)) el.classList.remove('invalid');
+  for (const el of form.querySelectorAll('.invalid')) el.classList.remove('invalid');
   const result = mergeLlmSettings(stored, {
     baseUrl: fields.baseUrl.value,
     apiKey: fields.apiKey.value,
     model: fields.model.value,
-    prompt: fields.prompt.value,
+    prompts: readPrompts(),
   });
   if (!result.ok) {
-    const field = /** @type {keyof typeof fields} */ (result.field);
-    if (fields[field]) {
-      fields[field].classList.add('invalid');
-      fields[field].focus();
+    const row = result.index === undefined ? null : promptsEl.children[result.index];
+    const invalid = row
+      ? row.querySelector(result.field === 'promptName' ? '.prompt-name' : '.prompt-text')
+      : fields[/** @type {keyof typeof fields} */ (result.field)];
+    if (invalid) {
+      invalid.classList.add('invalid');
+      invalid.focus();
     }
     setStatus({ key: `invalid.${result.field}`, kind: 'error' });
     return;
@@ -234,6 +318,7 @@ $('lang').addEventListener('click', () => {
   renderTexts();
 });
 
+addPromptRow(null); // replaced once the stored settings are loaded
 renderTexts();
 saveBtn.disabled = true;
 loadLlmSettings(api)

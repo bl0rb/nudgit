@@ -113,7 +113,7 @@ const postSettings = (llm, headers = {}) => request(port, { path: '/__uce/settin
 /** @param {any} body */
 const postLlm = (body, headers = {}) => request(port, { path: '/__uce/llm', method: 'POST', body, headers });
 /** @param {Partial<import('../src/proxy/settings.js').LlmSettings>} llm */
-const setStored = (llm) => saveSettings(settingsFile, { llm: { baseUrl: '', apiKey: '', model: '', prompt: '', ...llm } });
+const setStored = (llm) => saveSettings(settingsFile, { llm: { baseUrl: '', apiKey: '', model: '', prompts: [], ...llm } });
 
 // --- settings routes ----------------------------------------------------------
 
@@ -121,20 +121,34 @@ test('GET /__uce/settings returns defaults and the settings file path when nothi
   const res = await request(port, { path: '/__uce/settings' });
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.json, {
-    llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false },
+    llm: { baseUrl: '', model: '', prompts: [], hasApiKey: false, configured: false },
     file: settingsFile,
   });
 });
 
 test('POST /__uce/settings stores everything, normalizes, and never returns the API key', async () => {
-  const res = await postSettings({ baseUrl: `  ${upstreamBase}//  `, apiKey: ` ${KEY} `, model: ' gpt-4o-mini ', prompt: '  Summarize.\n' });
+  const res = await postSettings({
+    baseUrl: `  ${upstreamBase}//  `,
+    apiKey: ` ${KEY} `,
+    model: ' gpt-4o-mini ',
+    prompts: [
+      { name: ' Summary ', text: '  Summarize.\n' },
+      { name: ' ', text: '' },
+      { name: '', text: 'Translate.' },
+    ],
+  });
   assert.equal(res.statusCode, 200);
+  // trimmed; the blank row is dropped
+  const PROMPTS = [
+    { name: 'Summary', text: 'Summarize.' },
+    { name: '', text: 'Translate.' },
+  ];
   assert.deepEqual(res.json, {
-    llm: { baseUrl: upstreamBase, model: 'gpt-4o-mini', prompt: 'Summarize.', hasApiKey: true, configured: true },
+    llm: { baseUrl: upstreamBase, model: 'gpt-4o-mini', prompts: PROMPTS, hasApiKey: true, configured: true },
     file: settingsFile,
   });
   assert.ok(!res.raw.includes(KEY));
-  assert.deepEqual(loadSettings(settingsFile).llm, { baseUrl: upstreamBase, apiKey: KEY, model: 'gpt-4o-mini', prompt: 'Summarize.' });
+  assert.deepEqual(loadSettings(settingsFile).llm, { baseUrl: upstreamBase, apiKey: KEY, model: 'gpt-4o-mini', prompts: PROMPTS });
 
   const get = await request(port, { path: '/__uce/settings' });
   assert.equal(get.statusCode, 200);
@@ -150,7 +164,12 @@ test('POST /__uce/settings rejects invalid input with 400 and keeps the stored v
     { baseUrl: 'ftp://example.com' },
     { baseUrl: 'javascript:alert(1)' },
     { model: 'x'.repeat(201) },
-    { prompt: 'p'.repeat(20001) },
+    { prompts: [{ name: 'n', text: 'p'.repeat(20001) }] },
+    { prompts: [{ name: 'n'.repeat(101), text: 'p' }] },
+    { prompts: Array.from({ length: 21 }, (_, i) => ({ name: `p${i}`, text: 't' })) },
+    { prompts: 'not a list' },
+    { prompts: [{ name: 'n' }] },
+    { prompts: [{ name: 'n', text: 42 }] },
     { apiKey: 'k'.repeat(4097) },
     { model: 42 },
   ];
@@ -161,7 +180,15 @@ test('POST /__uce/settings rejects invalid input with 400 and keeps the stored v
   }
   assert.equal((await request(port, { path: '/__uce/settings', method: 'POST', body: '{nope' })).statusCode, 400);
   assert.equal((await request(port, { path: '/__uce/settings', method: 'POST', body: {} })).statusCode, 400);
-  assert.deepEqual(loadSettings(settingsFile).llm, { baseUrl: upstreamBase, apiKey: KEY, model: 'm', prompt: '' });
+  assert.deepEqual(loadSettings(settingsFile).llm, { baseUrl: upstreamBase, apiKey: KEY, model: 'm', prompts: [] });
+});
+
+test('POST /__uce/settings accepts 20 prompts of max length (body above the generic 64 KiB limit)', async () => {
+  await setStored({});
+  const prompts = Array.from({ length: 20 }, (_, i) => ({ name: 'n'.repeat(100), text: `${i}`.padEnd(20000, 'ü') }));
+  const res = await postSettings({ prompts });
+  assert.equal(res.statusCode, 200, res.raw.slice(0, 200));
+  assert.deepEqual(loadSettings(settingsFile).llm.prompts, prompts);
 });
 
 test('POST /__uce/settings validation errors are localized', async () => {
@@ -203,7 +230,7 @@ test('POST /__uce/settings drops the stored key when the endpoint changes, unles
   await setStored({ baseUrl: upstreamBase, apiKey: KEY, model: 'm' });
   res = await postSettings({ baseUrl: 'https://other.example/v1', apiKey: 'sk-other' });
   assert.equal(res.json.llm.hasApiKey, true);
-  assert.deepEqual(loadSettings(settingsFile).llm, { baseUrl: 'https://other.example/v1', apiKey: 'sk-other', model: 'm', prompt: '' });
+  assert.deepEqual(loadSettings(settingsFile).llm, { baseUrl: 'https://other.example/v1', apiKey: 'sk-other', model: 'm', prompts: [] });
 });
 
 test('settings and llm routes reject cross-origin requests with 403', async () => {
@@ -243,12 +270,12 @@ test('settings reject endpoint URLs with credentials, query or fragment', async 
 
 test('settings persist across proxy instances using the same settings file', async () => {
   await setStored({});
-  assert.equal((await postSettings({ baseUrl: upstreamBase, apiKey: KEY, model: 'persist', prompt: 'P' })).statusCode, 200);
+  assert.equal((await postSettings({ baseUrl: upstreamBase, apiKey: KEY, model: 'persist', prompts: [{ name: 'N', text: 'P' }] })).statusCode, 200);
   const second = createProxy(proxyOpts);
   await new Promise((resolve) => second.listen(0, resolve));
   try {
     const res = await request(portOf(second), { path: '/__uce/settings' });
-    assert.deepEqual(res.json.llm, { baseUrl: upstreamBase, model: 'persist', prompt: 'P', hasApiKey: true, configured: true });
+    assert.deepEqual(res.json.llm, { baseUrl: upstreamBase, model: 'persist', prompts: [{ name: 'N', text: 'P' }], hasApiKey: true, configured: true });
   } finally {
     await new Promise((resolve) => second.close(resolve));
   }
@@ -271,7 +298,7 @@ test('POST /__uce/settings answers 500 when the settings file cannot be written'
 // --- llm route ----------------------------------------------------------------
 
 test('POST /__uce/llm sends model, system prompt and text to <baseUrl>/chat/completions with the bearer key', async () => {
-  await setStored({ baseUrl: upstreamBase, apiKey: KEY, model: 'gpt-4o-mini', prompt: 'Summarize the reviews.' });
+  await setStored({ baseUrl: upstreamBase, apiKey: KEY, model: 'gpt-4o-mini', prompts: [{ name: 'Reviews', text: 'Summarize the reviews.' }, { name: 'Other', text: 'Not this one.' }] });
   upstreamHandler = (req, res, body) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(okCompletion(body)));
@@ -298,7 +325,7 @@ test('POST /__uce/llm sends model, system prompt and text to <baseUrl>/chat/comp
 });
 
 test('POST /__uce/llm: a request prompt overrides the stored one; an empty prompt sends no system message; no key -> no auth header', async () => {
-  await setStored({ baseUrl: `${upstreamBase}/chat/completions`, model: 'm', prompt: 'stored' });
+  await setStored({ baseUrl: `${upstreamBase}/chat/completions`, model: 'm', prompts: [{ name: 'S', text: 'stored' }] });
   upstreamHandler = (req, res, body) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] } }] }));
@@ -320,7 +347,7 @@ test('POST /__uce/llm: a request prompt overrides the stored one; an empty promp
   assert.equal(res.statusCode, 200);
   assert.deepEqual(upstreamRequests[1].body.messages, [{ role: 'user', content: 'hello' }]);
 
-  assert.equal(loadSettings(settingsFile).llm.prompt, 'stored', 'the override is not saved');
+  assert.deepEqual(loadSettings(settingsFile).llm.prompts, [{ name: 'S', text: 'stored' }], 'the override is not saved');
 });
 
 test('POST /__uce/llm maps an upstream 401 to 502 with the upstream message and without the API key', async () => {

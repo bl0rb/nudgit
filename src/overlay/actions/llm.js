@@ -13,6 +13,8 @@ const SETTINGS_URL = '/__uce/#llm-settings';
 export const MAX_TEXT_CHARS = 200000;
 /** Separator between collected elements' texts. */
 const ITEM_SEPARATOR = '\n\n---\n\n';
+/** Pixels of a dragged popover that stay inside the viewport (so it can be grabbed again). */
+const MIN_VISIBLE = 64;
 
 /** @type {HTMLElement|null} */
 let openPopoverEl = null;
@@ -28,6 +30,14 @@ let appendToOpen = null;
  * lands in a closed or reopened popover.
  */
 let requestToken = 0;
+/**
+ * Where the user dragged the popover (viewport px); later popovers on this
+ * page open there too, out of the way of what the user wants to see.
+ * @type {{ left: number, top: number }|null}
+ */
+let draggedPos = null;
+/** Preconfigured prompt picked last; preselected in the next popover. */
+let lastPromptIndex = 0;
 
 /**
  * Closes the currently open LLM popover, if any.
@@ -187,6 +197,11 @@ export function openLlmPopover(ctx, el) {
 
   const popover = make('div', 'uce-popover uce-llm-popover');
 
+  // title bar = drag handle
+  const head = make('div', 'uce-llm-head');
+  head.title = t('llm.dragHint');
+  head.append(make('span', '', t('llm.title')));
+
   const textLabel = make('div', 'uce-llm-label');
   const textCount = make('span', 'uce-llm-count');
   textLabel.append(make('span', '', t('llm.textLabel')), textCount);
@@ -201,7 +216,12 @@ export function openLlmPopover(ctx, el) {
   updateCount();
   textArea.addEventListener('input', updateCount);
 
-  const promptLabel = make('div', 'uce-llm-label', t('llm.promptLabel'));
+  const promptLabel = make('div', 'uce-llm-label');
+  /** Picks one of the preconfigured prompts; shown when there is more than one. */
+  const presetSelect = /** @type {HTMLSelectElement} */ (make('select', 'uce-llm-preset'));
+  presetSelect.setAttribute('aria-label', t('llm.presetLabel'));
+  presetSelect.hidden = true;
+  promptLabel.append(make('span', '', t('llm.promptLabel')), presetSelect);
   const promptArea = /** @type {HTMLTextAreaElement} */ (make('textarea', 'uce-llm-prompt'));
   promptArea.placeholder = t('llm.promptPlaceholder');
   let promptEdited = false;
@@ -345,7 +365,7 @@ export function openLlmPopover(ctx, el) {
     popover.addEventListener(type, (e) => e.stopPropagation());
   }
 
-  popover.append(textLabel, textArea, promptLabel, promptArea, notConfiguredEl, statusEl, resultWrap, actionsRow);
+  popover.append(head, textLabel, textArea, promptLabel, promptArea, notConfiguredEl, statusEl, resultWrap, actionsRow);
   updateSend();
 
   ctx.layer.appendChild(popover);
@@ -357,11 +377,22 @@ export function openLlmPopover(ctx, el) {
   /**
    * Places the popover next to the element, then keeps it inside the
    * viewport whenever its content grows (answer, status, notice), so the
-   * buttons never end up below the fold.
+   * buttons never end up below the fold. Once the user dragged it, it stays
+   * where it was dropped (only the title bar is kept reachable).
    */
   function place() {
     const viewport = { width: win.innerWidth, height: win.innerHeight };
     const size = { width: popover.offsetWidth || 420, height: popover.offsetHeight || 360 };
+    if (draggedPos) {
+      const headHeight = head.offsetHeight || 28;
+      draggedPos = {
+        left: Math.round(Math.max(MIN_VISIBLE - size.width, Math.min(draggedPos.left, viewport.width - MIN_VISIBLE))),
+        top: Math.round(Math.max(0, Math.min(draggedPos.top, viewport.height - headHeight))),
+      };
+      popover.style.left = `${draggedPos.left}px`;
+      popover.style.top = `${draggedPos.top}px`;
+      return;
+    }
     if (!placed) {
       placed = placeFloating(anchorRect, size, viewport, { align: 'left', insideAlign: 'right', insideGap: 48 });
     }
@@ -372,6 +403,33 @@ export function openLlmPopover(ctx, el) {
   place();
   openPopoverEl = popover;
   promptArea.focus();
+
+  head.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); // no text selection, focus stays in the popover
+    const start = { x: e.clientX, y: e.clientY };
+    const origin = { left: parseFloat(popover.style.left) || 0, top: parseFloat(popover.style.top) || 0 };
+    try {
+      head.setPointerCapture(e.pointerId);
+    } catch {
+      // no pointer capture (old browser / test DOM): moves over the head still work
+    }
+    popover.classList.add('uce-llm-dragging');
+    /** @param {PointerEvent} ev */
+    const move = (ev) => {
+      draggedPos = { left: origin.left + ev.clientX - start.x, top: origin.top + ev.clientY - start.y };
+      place();
+    };
+    const end = () => {
+      popover.classList.remove('uce-llm-dragging');
+      head.removeEventListener('pointermove', move);
+      head.removeEventListener('pointerup', end);
+      head.removeEventListener('pointercancel', end);
+    };
+    head.addEventListener('pointermove', move);
+    head.addEventListener('pointerup', end);
+    head.addEventListener('pointercancel', end);
+  });
 
   appendToOpen = (next) => {
     const nextText = extractText(next);
@@ -391,6 +449,37 @@ export function openLlmPopover(ctx, el) {
     ctx.toast(t('llm.added', { count: collected.size }));
   };
 
+  /**
+   * Offers the preconfigured prompts; the last picked (else the first) one
+   * fills the prompt field unless the user already typed there.
+   * @param {unknown[]} list
+   */
+  function fillPresets(list) {
+    const prompts = list.filter(
+      (p) => p && typeof (/** @type {any} */ (p).name) === 'string' && typeof (/** @type {any} */ (p).text) === 'string',
+    );
+    const presets = /** @type {{ name: string, text: string }[]} */ (prompts);
+    if (!presets.length) return;
+    const index = lastPromptIndex < presets.length ? lastPromptIndex : 0;
+    presets.forEach((p, i) => {
+      const option = /** @type {HTMLOptionElement} */ (make('option', '', p.name || t('llm.untitledPrompt', { n: i + 1 })));
+      option.value = String(i);
+      presetSelect.append(option);
+    });
+    presetSelect.value = String(index);
+    presetSelect.hidden = presets.length < 2;
+    presetSelect.addEventListener('change', (e) => {
+      // extension mode: a page script must not page through all prompts or overwrite an edited one
+      if (!fromUser(e)) return;
+      const picked = presets[Number(presetSelect.value)];
+      if (!picked) return;
+      lastPromptIndex = Number(presetSelect.value);
+      promptArea.value = picked.text;
+      promptEdited = false;
+    });
+    if (!promptEdited) promptArea.value = presets[index].text;
+  }
+
   void (async () => {
     try {
       const result = await transport.getSettings();
@@ -400,7 +489,7 @@ export function openLlmPopover(ctx, el) {
         place();
         return;
       }
-      if (!promptEdited && typeof result.llm.prompt === 'string') promptArea.value = result.llm.prompt;
+      fillPresets(Array.isArray(result.llm.prompts) ? result.llm.prompts : []);
       if (result.llm.configured === false) showNotConfigured();
     } catch (err) {
       if (!isCurrent()) return;

@@ -362,12 +362,30 @@ export const overlayStyles = `
 .uce-llm-label {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 6px;
   font-size: 11px;
   font-weight: 600;
   color: #555;
 }
 .uce-llm-count { font-weight: normal; color: #888; }
+.uce-llm-head {
+  position: sticky;
+  top: -8px;
+  z-index: 1;
+  margin: -8px -8px 0;
+  padding: 6px 10px;
+  background: #f4f4f6;
+  border-bottom: 1px solid #e4e4e8;
+  border-radius: 8px 8px 0 0;
+  font-weight: 600;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.uce-llm-dragging { opacity: .92; }
+.uce-llm-dragging .uce-llm-head { cursor: grabbing; }
+.uce-llm-preset { font: inherit; font-weight: normal; max-width: 60%; }
 .uce-llm-count.uce-llm-error { color: #c5221f; }
 .uce-llm-popover textarea.uce-llm-text { min-height: 120px; }
 .uce-llm-notconfigured {

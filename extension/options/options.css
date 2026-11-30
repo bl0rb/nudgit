@@ -53,6 +53,18 @@ textarea {
 textarea {
   resize: vertical;
 }
+.prompt-row {
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+}
+.prompt-row .row {
+  margin-bottom: 6px;
+}
+button.add {
+  align-self: flex-start;
+}
 .row {
   display: flex;
   gap: 8px;

@@ -342,7 +342,7 @@ test('LLM: the quick icon and L talk to the service worker (settings, send, open
   await withExtensionOverlay(async (env) => {
     env.respond((msg) => {
       if (msg.type === 'nudgit:llm-settings') {
-        return { ok: true, llm: { baseUrl: 'http://localhost:4000/v1', model: 'm', prompt: 'Summarize:', hasApiKey: true, configured: true } };
+        return { ok: true, llm: { baseUrl: 'http://localhost:4000/v1', model: 'm', prompts: [{ name: 'S', text: 'Summarize:' }, { name: 'T', text: 'Secret team prompt' }], hasApiKey: true, configured: true } };
       }
       if (msg.type === 'nudgit:llm') return { ok: true, content: '<b>answer</b>' };
       return { ok: true };
@@ -368,6 +368,12 @@ test('LLM: the quick icon and L talk to the service worker (settings, send, open
     await tick();
     assert.equal(env.sent.filter((m) => m.type === 'nudgit:llm').length, 0, 'untrusted events do not send');
 
+    // …nor page through the other preconfigured prompts via a synthetic change
+    const select = /** @type {HTMLSelectElement} */ (popover.querySelector('.uce-llm-preset'));
+    select.value = '1';
+    select.dispatchEvent(new env.window.Event('change', { bubbles: true }));
+    assert.equal(promptArea.value, 'Summarize:', 'untrusted change does not swap the prompt');
+
     // what a real Send hands to the worker, and what comes back
     const transport = createTransport({ extensionMode: true });
     const res = await transport.send('Speichern', 'Summarize:');
@@ -380,7 +386,7 @@ test('LLM: not configured → Send disabled, "Open settings" asks the worker to 
   await withExtensionOverlay(async (env) => {
     env.respond((msg) =>
       msg.type === 'nudgit:llm-settings'
-        ? { ok: true, llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false } }
+        ? { ok: true, llm: { baseUrl: '', model: '', prompts: [], hasApiKey: false, configured: false } }
         : { ok: true },
     );
     const shadow = /** @type {ShadowRoot} */ (env.host.shadowRoot);

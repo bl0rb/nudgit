@@ -45,7 +45,7 @@ const GLOBAL_NAMES = [
 let scenario = 0;
 const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const CONFIGURED = { llm: { baseUrl: 'http://localhost:4000/v1', model: 'gpt-4o-mini', prompt: 'Summarize:', hasApiKey: true, configured: true }, file: '/tmp/settings.json' };
+const CONFIGURED = { llm: { baseUrl: 'http://localhost:4000/v1', model: 'gpt-4o-mini', prompts: [{ name: 'Summary', text: 'Summarize:' }], hasApiKey: true, configured: true }, file: '/tmp/settings.json' };
 
 /**
  * @param {number} status
@@ -185,6 +185,7 @@ test('proxy mode: quick icon + L open the popover, prompt prefilled from setting
     await tick();
     assert.deepEqual(env.calls.map((c) => c.url), ['/__uce/settings', '/__uce/settings']);
     assert.equal(promptArea.value, 'Summarize:');
+    assert.ok(/** @type {HTMLElement} */ (popover.querySelector('.uce-llm-preset')).hidden, 'one prompt: no picker');
     assert.equal(sendButton(popover).disabled, false);
     assert.ok(/** @type {HTMLElement} */ (popover.querySelector('.uce-llm-notconfigured')).hidden);
 
@@ -258,7 +259,7 @@ test('proxy mode: not configured disables Send and offers the settings link', as
   await withOverlay(
     {
       proxy: true,
-      fetch: async () => jsonResponse(200, { llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false }, file: '/tmp/s.json' }),
+      fetch: async () => jsonResponse(200, { llm: { baseUrl: '', model: '', prompts: [], hasApiKey: false, configured: false }, file: '/tmp/s.json' }),
     },
     async (env) => {
       const popover = openViaShortcut(env);
@@ -355,5 +356,93 @@ test('proxy mode: an element whose text was deleted from the field can be collec
     textArea.value = textArea.value.replace('Second question?', '');
     keydown(env.window, env.window, 'l');
     assert.ok(textArea.value.endsWith('Second question?'), 're-added after the user removed it');
+  });
+});
+
+test('proxy mode: preconfigured prompts can be picked; the pick is remembered for the next popover', async () => {
+  const settings = {
+    ...CONFIGURED,
+    llm: {
+      ...CONFIGURED.llm,
+      prompts: [
+        { name: 'Summary', text: 'Summarize:' },
+        { name: '', text: 'Translate:' },
+      ],
+    },
+  };
+  await withOverlay({ proxy: true, fetch: async () => jsonResponse(200, settings) }, async (env) => {
+    let popover = openViaShortcut(env);
+    await tick();
+    let select = /** @type {HTMLSelectElement} */ (popover.querySelector('.uce-llm-preset'));
+    let promptArea = /** @type {HTMLTextAreaElement} */ (popover.querySelector('.uce-llm-prompt'));
+    assert.equal(select.hidden, false);
+    assert.deepEqual([...select.options].map((o) => o.textContent), ['Summary', 'Prompt 2']);
+    assert.equal(select.value, '0');
+    assert.equal(promptArea.value, 'Summarize:');
+
+    select.value = '1';
+    select.dispatchEvent(new env.window.Event('change', { bubbles: true }));
+    assert.equal(promptArea.value, 'Translate:');
+
+    keydown(env.window, promptArea, 'Escape');
+    popover = openViaShortcut(env);
+    await tick();
+    select = /** @type {HTMLSelectElement} */ (popover.querySelector('.uce-llm-preset'));
+    promptArea = /** @type {HTMLTextAreaElement} */ (popover.querySelector('.uce-llm-prompt'));
+    assert.equal(select.value, '1', 'last pick preselected');
+    assert.equal(promptArea.value, 'Translate:');
+
+    // the picked (possibly edited) prompt is what gets sent
+    promptArea.value = 'Translate to German:';
+    sendButton(popover).click();
+    await tick();
+    const post = env.calls.find((c) => c.url === '/__uce/llm');
+    assert.ok(post);
+    assert.equal(JSON.parse(post.init.body).prompt, 'Translate to German:');
+  });
+});
+
+test('proxy mode: the popover can be dragged by its title bar; the position is kept for the next popover', async () => {
+  await withOverlay({ proxy: true }, async (env) => {
+    let popover = openViaShortcut(env);
+    const head = /** @type {HTMLElement} */ (popover.querySelector('.uce-llm-head'));
+    assert.ok(head, 'title bar');
+    const pointer = (/** @type {string} */ type, /** @type {number} */ x, /** @type {number} */ y) =>
+      head.dispatchEvent(new env.window.MouseEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true, cancelable: true, composed: true }));
+    const left = parseFloat(popover.style.left);
+    const top = parseFloat(popover.style.top);
+
+    pointer('pointerdown', 100, 100);
+    assert.ok(popover.classList.contains('uce-llm-dragging'));
+    pointer('pointermove', 150, 130);
+    assert.equal(parseFloat(popover.style.left), left + 50);
+    assert.equal(parseFloat(popover.style.top), top + 30);
+    pointer('pointerup', 150, 130);
+    assert.ok(!popover.classList.contains('uce-llm-dragging'));
+    pointer('pointermove', 400, 400);
+    assert.equal(parseFloat(popover.style.left), left + 50, 'no move after pointerup');
+    assert.equal(env.ctx.getSelection(), env.window.document.getElementById('reviews'), 'dragging keeps the selection');
+
+    // the title bar stays reachable: at most dragged off to MIN_VISIBLE px
+    pointer('pointerdown', 0, 0);
+    pointer('pointermove', 100000, 100000);
+    pointer('pointerup', 100000, 100000);
+    const width = env.window.innerWidth;
+    const height = env.window.innerHeight;
+    assert.equal(parseFloat(popover.style.left), width - 64);
+    assert.ok(parseFloat(popover.style.top) <= height - 1 && parseFloat(popover.style.top) > 0);
+    pointer('pointerdown', 0, 0);
+    pointer('pointermove', -100000, -100000);
+    pointer('pointerup', -100000, -100000);
+    assert.equal(parseFloat(popover.style.top), 0);
+    assert.ok(parseFloat(popover.style.left) < 0, 'may leave the viewport partly');
+
+    pointer('pointerdown', 0, 0);
+    pointer('pointermove', 30, 40);
+    pointer('pointerup', 30, 40);
+    const dropped = { left: popover.style.left, top: popover.style.top };
+    keydown(env.window, /** @type {HTMLElement} */ (popover.querySelector('textarea')), 'Escape');
+    popover = openViaShortcut(env);
+    assert.deepEqual({ left: popover.style.left, top: popover.style.top }, dropped, 'reopens where it was dropped');
   });
 });

@@ -42,6 +42,10 @@ const MAX_LLM_BODY_BYTES = 1024 * 1024;
 const MAX_LLM_TEXT_CHARS = 200000;
 const MAX_MODEL_CHARS = 200;
 const MAX_PROMPT_CHARS = 20000;
+const MAX_PROMPTS = 20;
+const MAX_PROMPT_NAME_CHARS = 100;
+/** Body limit for POST /__uce/settings (up to MAX_PROMPTS prompts). */
+const MAX_SETTINGS_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_API_KEY_CHARS = 4096;
 const DEFAULT_LLM_TIMEOUT_MS = 120000;
 const REACHABILITY_TIMEOUT_MS = 700;
@@ -422,9 +426,9 @@ export function createProxy({
    * @param {import('./settings.js').Settings} settings
    */
   function publicSettings(settings) {
-    const { baseUrl, model, prompt, apiKey } = settings.llm;
+    const { baseUrl, model, prompts, apiKey } = settings.llm;
     return {
-      llm: { baseUrl, model, prompt, hasApiKey: apiKey !== '', configured: baseUrl !== '' && model !== '' },
+      llm: { baseUrl, model, prompts, hasApiKey: apiKey !== '', configured: baseUrl !== '' && model !== '' },
       file: resolvedSettingsFile,
     };
   }
@@ -439,9 +443,10 @@ export function createProxy({
   function handleSaveSettings(req, res) {
     const t = messages(pickLang(req.headers['accept-language']));
     readJsonBody(req, (err, data) => {
+      if (err && /** @type {any} */ (err).code === 'EBODYTOOLARGE') return sendJson(res, 413, { error: t.settingsPromptTooLong });
       const input = !err && data && typeof data.llm === 'object' && data.llm ? data.llm : null;
       if (!input) return sendJson(res, 400, { error: t.invalidRequest });
-      for (const key of ['baseUrl', 'model', 'prompt', 'apiKey']) {
+      for (const key of ['baseUrl', 'model', 'apiKey']) {
         if (input[key] !== undefined && typeof input[key] !== 'string') return sendJson(res, 400, { error: t.invalidRequest });
       }
       /** @type {string|undefined} */
@@ -467,8 +472,24 @@ export function createProxy({
       }
       const model = input.model === undefined ? undefined : input.model.trim();
       if (model !== undefined && model.length > MAX_MODEL_CHARS) return sendJson(res, 400, { error: t.settingsModelTooLong });
-      const prompt = input.prompt === undefined ? undefined : input.prompt.trim();
-      if (prompt !== undefined && prompt.length > MAX_PROMPT_CHARS) return sendJson(res, 400, { error: t.settingsPromptTooLong });
+      /** @type {import('./settings.js').LlmPrompt[]|undefined} */
+      let prompts;
+      if (input.prompts !== undefined) {
+        if (!Array.isArray(input.prompts) || input.prompts.length > MAX_PROMPTS) {
+          return sendJson(res, 400, { error: Array.isArray(input.prompts) ? t.settingsTooManyPrompts : t.invalidRequest });
+        }
+        prompts = [];
+        for (const p of input.prompts) {
+          if (!p || typeof p !== 'object' || typeof p.name !== 'string' || typeof p.text !== 'string') {
+            return sendJson(res, 400, { error: t.invalidRequest });
+          }
+          const name = p.name.trim();
+          const text = p.text.trim();
+          if (name.length > MAX_PROMPT_NAME_CHARS) return sendJson(res, 400, { error: t.settingsPromptNameTooLong });
+          if (text.length > MAX_PROMPT_CHARS) return sendJson(res, 400, { error: t.settingsPromptTooLong });
+          if (name || text) prompts.push({ name, text }); // blank rows are dropped
+        }
+      }
       const apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
       if (apiKey.length > MAX_API_KEY_CHARS) return sendJson(res, 400, { error: t.settingsApiKeyTooLong });
 
@@ -477,7 +498,7 @@ export function createProxy({
         const next = { ...current.llm };
         if (baseUrl !== undefined) next.baseUrl = baseUrl;
         if (model !== undefined) next.model = model;
-        if (prompt !== undefined) next.prompt = prompt;
+        if (prompts !== undefined) next.prompts = prompts;
         if (apiKey) next.apiKey = apiKey;
         else if (input.clearApiKey === true || next.baseUrl !== current.llm.baseUrl) next.apiKey = '';
         const settings = { ...current, llm: next };
@@ -488,7 +509,7 @@ export function createProxy({
         }
         sendJson(res, 200, publicSettings(settings));
       });
-    });
+    }, MAX_SETTINGS_BODY_BYTES);
   }
 
   /**
@@ -511,7 +532,8 @@ export function createProxy({
         if (text.length > MAX_LLM_TEXT_CHARS) return sendJson(res, 413, { error: t.llmTextTooLong });
         const { llm } = loadSettings(resolvedSettingsFile);
         if (!llm.baseUrl || !llm.model) return sendJson(res, 400, { error: t.llmNotConfigured, notConfigured: true });
-        const prompt = (typeof data.prompt === 'string' ? data.prompt : llm.prompt).trim();
+        // the overlay sends the (possibly edited) prompt; without one, the first preconfigured prompt applies
+        const prompt = (typeof data.prompt === 'string' ? data.prompt : llm.prompts[0]?.text ?? '').trim();
         chatCompletion({
           baseUrl: llm.baseUrl,
           apiKey: llm.apiKey,

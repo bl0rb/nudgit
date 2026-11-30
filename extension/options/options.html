@@ -29,8 +29,9 @@
       <label for="model" data-i18n="model"></label>
       <input id="model" name="model" type="text" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false">
 
-      <label for="prompt" data-i18n="prompt"></label>
-      <textarea id="prompt" name="prompt" rows="8"></textarea>
+      <label id="promptsLabel" data-i18n="prompts"></label>
+      <div id="prompts" role="group" aria-labelledby="promptsLabel"></div>
+      <button type="button" id="addPrompt" class="add"></button>
       <p class="hint" data-i18n="promptHint"></p>
 
       <div class="actions">

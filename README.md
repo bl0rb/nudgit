@@ -221,18 +221,21 @@ rename, move cross = drag to move, speech bubble = comment.
 
 Select any element in Edit mode (e.g. one customer question or review, or
 the container holding several) and press `L` or the sparkle quick icon. A
-popover shows the element's visible text and your saved prompt, both
-editable for this request; **Send** (`Cmd/Ctrl+Enter`) sends them to an
+popover shows the element's visible text and a prompt, both editable for
+this request. With several preconfigured prompts, a picker next to the
+prompt chooses one (the first is preselected, the last pick is remembered
+on the page). **Send** (`Cmd/Ctrl+Enter`) sends text and prompt to an
 OpenAI-compatible `/chat/completions` endpoint (LiteLLM, OpenAI, Ollama,
 vLLM, …) as system prompt + user message. The answer appears as plain text
-with a **Copy** button.
+with a **Copy** button. Drag the popover by its title bar to see the page
+behind it; later popovers open at the same place.
 
 To collect several elements, keep the popover open, select the next
 element and press `L` again: its text is appended (separated by `---`) and
 everything is sent in one request. The limit is 200 000 characters.
 
 **Settings** (endpoint URL such as `http://localhost:4000/v1`, API key,
-model, default prompt):
+model, up to 20 named prompts):
 
 - Proxy / app: the "LLM (send page text)" section on the start page
   (`/__uce/#llm-settings`; "Open settings" in the popover jumps there). They
@@ -248,6 +251,8 @@ model, default prompt):
   work), because Chrome stops a service worker whose response takes longer
   than 30 s to start; very slow answers may still be cut off on Chrome < 110.
   Only real clicks/keys can send: a script on the page cannot trigger Send.
+  While the popover is open, the page can read what it shows (the text, the
+  prompt names and the selected prompt), so keep secrets out of prompts.
 
 Changing the endpoint URL drops a saved API key unless you enter it again,
 so a key is never sent to an endpoint other than the one it was entered for.

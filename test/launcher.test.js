@@ -639,7 +639,10 @@ const llmSettingsFixture = {
   llm: {
     baseUrl: 'http://localhost:4000/v1',
     model: 'gpt-4o-mini',
-    prompt: 'Summarize.',
+    prompts: [
+      { name: 'Summary', text: 'Summarize.' },
+      { name: '', text: 'Translate.' },
+    ],
     hasApiKey: true,
     configured: true,
   },
@@ -685,6 +688,18 @@ function openLauncher(opts = {}) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+/**
+ * The prompt rows of the LLM settings (name input, text area, remove button).
+ * @param {Document} document
+ */
+function promptRows(document) {
+  return [...document.querySelectorAll('#uce-llm-prompts .uce-llm-prompt-row')].map((row) => ({
+    name: /** @type {any} */ (row.querySelector('input')),
+    text: /** @type {any} */ (row.querySelector('textarea')),
+    remove: /** @type {any} */ (row.querySelector('button')),
+  }));
+}
+
 test('launcher page: LLM settings section has all fields outside the Open form, in en and de', async () => {
   const { dom, document } = openLauncher({ lang: 'en' });
   await tick();
@@ -697,24 +712,28 @@ test('launcher page: LLM settings section has all fields outside the Open form, 
   assert.equal(document.getElementById('uce-llm-url-hint').textContent, 'OpenAI-compatible, e.g. LiteLLM');
   assert.equal(document.getElementById('uce-llm-key-label').textContent, 'API key');
   assert.equal(document.getElementById('uce-llm-model-label').textContent, 'Model');
-  assert.equal(document.getElementById('uce-llm-prompt-label').textContent, 'Prompt');
+  assert.equal(document.getElementById('uce-llm-prompts-label').textContent, 'Prompts');
+  assert.equal(document.getElementById('uce-llm-prompt-add').textContent, 'Add prompt');
+  assert.match(document.getElementById('uce-llm-prompts-hint').textContent, /first prompt is preselected/);
   assert.equal(document.getElementById('uce-llm-save').textContent, 'Save');
   assert.equal(document.getElementById('uce-llm-clear-label').textContent, 'Remove key');
   const urlInput = /** @type {any} */ (document.getElementById('uce-llm-url'));
   const keyInput = /** @type {any} */ (document.getElementById('uce-llm-key'));
   const modelInput = /** @type {any} */ (document.getElementById('uce-llm-model'));
-  const promptInput = /** @type {any} */ (document.getElementById('uce-llm-prompt'));
+  const [row] = promptRows(document);
   assert.equal(urlInput.placeholder, 'http://localhost:4000/v1');
   assert.equal(keyInput.type, 'password');
   assert.equal(keyInput.getAttribute('autocomplete'), 'off');
   assert.equal(keyInput.placeholder, 'saved – leave empty to keep');
   assert.equal(modelInput.placeholder, 'gpt-4o-mini');
-  assert.equal(promptInput.tagName, 'TEXTAREA');
-  assert.equal(promptInput.placeholder, 'Summarize the following reviews…');
+  assert.equal(row.text.tagName, 'TEXTAREA');
+  assert.equal(row.text.placeholder, 'Summarize the following reviews…');
+  assert.equal(row.name.placeholder, 'Name, e.g. Summary');
+  assert.equal(row.remove.textContent, 'Remove');
   const fileHint = document.getElementById('uce-llm-file-hint').textContent;
   assert.match(fileHint, /Stored in \/home\/user\/\.config\/nudgit\/settings\.json\./);
   assert.match(fileHint, /re-entering the API key/);
-  for (const id of ['uce-llm-url', 'uce-llm-key', 'uce-llm-model', 'uce-llm-prompt', 'uce-llm-save']) {
+  for (const id of ['uce-llm-url', 'uce-llm-key', 'uce-llm-model', 'uce-llm-prompts', 'uce-llm-save']) {
     assert.equal(/** @type {any} */ (document.getElementById(id)).closest('#uce-form'), null, `${id} outside #uce-form`);
   }
 
@@ -727,7 +746,10 @@ test('launcher page: LLM settings section has all fields outside the Open form, 
   assert.equal(document.getElementById('uce-llm-save').textContent, 'Speichern');
   assert.equal(document.getElementById('uce-llm-clear-label').textContent, 'Schlüssel entfernen');
   assert.equal(keyInput.placeholder, 'gespeichert – leer lassen zum Beibehalten');
-  assert.equal(promptInput.placeholder, 'Fasse die folgenden Bewertungen zusammen…');
+  assert.equal(row.text.placeholder, 'Fasse die folgenden Bewertungen zusammen…');
+  assert.equal(row.name.placeholder, 'Name, z. B. Zusammenfassung');
+  assert.equal(row.remove.textContent, 'Entfernen');
+  assert.equal(document.getElementById('uce-llm-prompt-add').textContent, 'Prompt hinzufügen');
   assert.match(document.getElementById('uce-llm-file-hint').textContent, /Gespeichert in \/home\/user/);
 });
 
@@ -739,13 +761,21 @@ test('launcher page: GET /__uce/settings fills the LLM fields but never an API k
   await tick();
   assert.equal(/** @type {any} */ (document.getElementById('uce-llm-url')).value, 'http://localhost:4000/v1');
   assert.equal(/** @type {any} */ (document.getElementById('uce-llm-model')).value, 'gpt-4o-mini');
-  assert.equal(/** @type {any} */ (document.getElementById('uce-llm-prompt')).value, 'Summarize.');
+  assert.deepEqual(
+    promptRows(document).map((r) => [r.name.value, r.text.value]),
+    [
+      ['Summary', 'Summarize.'],
+      ['', 'Translate.'],
+    ],
+  );
   assert.equal(/** @type {any} */ (document.getElementById('uce-llm-key')).value, '');
   assert.equal(/** @type {any} */ (document.getElementById('uce-llm-clear-row')).hidden, false);
   assert.doesNotMatch(document.body.innerHTML, /sk-secret/);
 
-  const noKey = openLauncher({ settings: { llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false }, file: '/x.json' } });
+  const noKey = openLauncher({ settings: { llm: { baseUrl: '', model: '', prompts: [], hasApiKey: false, configured: false }, file: '/x.json' } });
   await tick();
+  assert.equal(promptRows(noKey.document).length, 1, 'no stored prompts: one empty row');
+  assert.equal(promptRows(noKey.document)[0].text.value, '');
   assert.equal(/** @type {any} */ (noKey.document.getElementById('uce-llm-key')).placeholder, '');
   assert.equal(/** @type {any} */ (noKey.document.getElementById('uce-llm-clear-row')).hidden, true);
 });
@@ -764,11 +794,25 @@ test('launcher page: Save posts the LLM settings (apiKey only when typed, clearA
 
   urlInput.value = '  https://llm.example.com/v1  ';
   /** @type {any} */ (document.getElementById('uce-llm-model')).value = 'claude';
-  /** @type {any} */ (document.getElementById('uce-llm-prompt')).value = 'Be brief.';
+  promptRows(document)[0].text.value = 'Be brief.';
+  promptRows(document)[1].remove.click(); // drop "Translate."
+  document.getElementById('uce-llm-prompt-add').click();
+  assert.equal(promptRows(document).length, 2);
+  promptRows(document)[1].name.value = 'Questions';
+  promptRows(document)[1].text.value = 'List the questions.';
   await save();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].url, '/__uce/settings');
-  assert.deepEqual(posts[0].body, { llm: { baseUrl: 'https://llm.example.com/v1', model: 'claude', prompt: 'Be brief.' } });
+  assert.deepEqual(posts[0].body, {
+    llm: {
+      baseUrl: 'https://llm.example.com/v1',
+      model: 'claude',
+      prompts: [
+        { name: 'Summary', text: 'Be brief.' },
+        { name: 'Questions', text: 'List the questions.' },
+      ],
+    },
+  });
   assert.equal(statusEl.textContent, 'Saved');
   assert.equal(statusEl.getAttribute('data-error'), '0');
   assert.equal(urlInput.value, 'https://llm.example.com/v1');
@@ -805,6 +849,20 @@ test('launcher page: a server validation error is shown as text in the LLM statu
   assert.equal(/** @type {any} */ (document.getElementById('uce-llm-save')).disabled, false);
 });
 
+test('launcher page: prompt rows: at most 20, removing the last one leaves an empty row', async () => {
+  const { document } = openLauncher();
+  await tick();
+  const addBtn = /** @type {any} */ (document.getElementById('uce-llm-prompt-add'));
+  while (!addBtn.disabled) addBtn.click();
+  assert.equal(promptRows(document).length, 20);
+  addBtn.click();
+  assert.equal(promptRows(document).length, 20);
+  for (let i = 0; i < 20; i++) promptRows(document)[0].remove.click();
+  assert.equal(promptRows(document).length, 1);
+  assert.equal(promptRows(document)[0].text.value, '');
+  assert.equal(addBtn.disabled, false);
+});
+
 test('launcher page: #llm-settings opens the LLM section', async () => {
   const opened = openLauncher({ hash: '#llm-settings' });
   assert.equal(/** @type {any} */ (opened.document.getElementById('llm-settings')).open, true);
@@ -818,7 +876,7 @@ test('launcher page: Enter in an LLM settings field saves the settings and does 
   /** @type {any} */ (document.getElementById('uce-url')).value = 'http://localhost:4200';
   const modelInput = /** @type {any} */ (document.getElementById('uce-llm-model'));
   const openForm = document.getElementById('uce-form');
-  for (const id of ['uce-llm-url', 'uce-llm-key', 'uce-llm-model', 'uce-llm-prompt']) {
+  for (const id of ['uce-llm-url', 'uce-llm-key', 'uce-llm-model']) {
     assert.notEqual(/** @type {any} */ (document.getElementById(id)).form, openForm, `${id} not in the Open form`);
   }
   modelInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));

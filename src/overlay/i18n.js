@@ -124,6 +124,10 @@ const MESSAGES = {
     'llm.items': '{count} elements',
     'llm.added': 'Added – {count} elements collected',
     'llm.alreadyAdded': 'This element is already included',
+    'llm.title': 'Send to LLM',
+    'llm.dragHint': 'Drag to move',
+    'llm.presetLabel': 'Preconfigured prompt',
+    'llm.untitledPrompt': 'Prompt {n}',
 
     'palette.searchPlaceholder': 'Search element …',
     'palette.noResults': 'No matches.',
@@ -242,6 +246,10 @@ const MESSAGES = {
     'llm.items': '{count} Elemente',
     'llm.added': 'Hinzugefügt – {count} Elemente gesammelt',
     'llm.alreadyAdded': 'Dieses Element ist schon enthalten',
+    'llm.title': 'An LLM senden',
+    'llm.dragHint': 'Zum Verschieben ziehen',
+    'llm.presetLabel': 'Vorkonfigurierter Prompt',
+    'llm.untitledPrompt': 'Prompt {n}',
 
     'palette.searchPlaceholder': 'Element suchen …',
     'palette.noResults': 'Keine Treffer.',

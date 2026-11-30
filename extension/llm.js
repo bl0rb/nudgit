@@ -16,12 +16,15 @@ export const KEEPALIVE_MS = 20000;
 export const MAX_TEXT_LENGTH = 200000;
 export const MAX_MODEL_LENGTH = 200;
 export const MAX_PROMPT_LENGTH = 20000;
+export const MAX_PROMPTS = 20;
+export const MAX_PROMPT_NAME_LENGTH = 100;
 export const MAX_API_KEY_LENGTH = 4096;
 export const NOT_CONFIGURED_ERROR = 'LLM is not configured. Open the nudgit extension options to set it up.';
 
 /**
- * @typedef {{ baseUrl: string, apiKey: string, model: string, prompt: string }} LlmSettings
- * @typedef {{ baseUrl: string, model: string, prompt: string, hasApiKey: boolean, configured: boolean }} PublicLlmSettings
+ * @typedef {{ name: string, text: string }} LlmPrompt
+ * @typedef {{ baseUrl: string, apiKey: string, model: string, prompts: LlmPrompt[] }} LlmSettings
+ * @typedef {{ baseUrl: string, model: string, prompts: LlmPrompt[], hasApiKey: boolean, configured: boolean }} PublicLlmSettings
  */
 
 /** @param {unknown} err */
@@ -36,9 +39,30 @@ function errorMessage(err) {
  */
 export function normalizeLlmSettings(raw) {
   const obj = raw && typeof raw === 'object' ? raw : {};
-  /** @param {unknown} v */
-  const str = (v) => (typeof v === 'string' ? v : '');
-  return { baseUrl: str(obj.baseUrl), apiKey: str(obj.apiKey), model: str(obj.model), prompt: str(obj.prompt) };
+  return { baseUrl: str(obj.baseUrl), apiKey: str(obj.apiKey), model: str(obj.model), prompts: normalizePrompts(obj) };
+}
+
+/** @param {unknown} v */
+const str = (v) => (typeof v === 'string' ? v : '');
+
+/**
+ * The preconfigured prompts (the first one is preselected in the overlay).
+ * Entries that are not objects or have neither name nor text are skipped; a
+ * single `prompt` string (stored by nudgit 1.3.0) becomes one unnamed prompt.
+ * @param {any} obj
+ * @returns {LlmPrompt[]}
+ */
+export function normalizePrompts(obj) {
+  if (!Array.isArray(obj.prompts)) return str(obj.prompt).trim() ? [{ name: '', text: obj.prompt.trim() }] : [];
+  /** @type {LlmPrompt[]} */
+  const prompts = [];
+  for (const p of obj.prompts) {
+    if (!p || typeof p !== 'object') continue;
+    const name = str(p.name);
+    const text = str(p.text);
+    if (name || text) prompts.push({ name, text });
+  }
+  return prompts;
 }
 
 /**
@@ -47,8 +71,8 @@ export function normalizeLlmSettings(raw) {
  * @returns {PublicLlmSettings}
  */
 export function publicLlmSettings(settings) {
-  const { baseUrl, model, prompt, apiKey } = normalizeLlmSettings(settings);
-  return { baseUrl, model, prompt, hasApiKey: apiKey !== '', configured: baseUrl !== '' && model !== '' };
+  const { baseUrl, model, prompts, apiKey } = normalizeLlmSettings(settings);
+  return { baseUrl, model, prompts, hasApiKey: apiKey !== '', configured: baseUrl !== '' && model !== '' };
 }
 
 /**
@@ -104,8 +128,8 @@ export function originPattern(baseUrl) {
  * it is kept – except when the endpoint changed: a key is never sent to
  * another endpoint than the one it was entered for.
  * @param {LlmSettings} current
- * @param {{ baseUrl?: unknown, apiKey?: unknown, model?: unknown, prompt?: unknown, removeKey?: boolean }} input
- * @returns {{ ok: true, settings: LlmSettings, keyDropped: boolean } | { ok: false, field: string, error: string }}
+ * @param {{ baseUrl?: unknown, apiKey?: unknown, model?: unknown, prompts?: unknown, removeKey?: boolean }} input
+ * @returns {{ ok: true, settings: LlmSettings, keyDropped: boolean } | { ok: false, field: string, index?: number, error: string }}
  */
 export function mergeLlmSettings(current, input) {
   const stored = normalizeLlmSettings(current);
@@ -113,8 +137,17 @@ export function mergeLlmSettings(current, input) {
   if (!base.ok) return { ok: false, field: 'baseUrl', error: base.error };
   const model = typeof input.model === 'string' ? input.model.trim() : '';
   if (model.length > MAX_MODEL_LENGTH) return { ok: false, field: 'model', error: `Model must be at most ${MAX_MODEL_LENGTH} characters` };
-  const prompt = typeof input.prompt === 'string' ? input.prompt : '';
-  if (prompt.length > MAX_PROMPT_LENGTH) return { ok: false, field: 'prompt', error: `Prompt must be at most ${MAX_PROMPT_LENGTH} characters` };
+  const rawPrompts = Array.isArray(input.prompts) ? input.prompts : [];
+  if (rawPrompts.length > MAX_PROMPTS) return { ok: false, field: 'prompts', error: `At most ${MAX_PROMPTS} prompts` };
+  /** @type {LlmPrompt[]} */
+  const prompts = [];
+  for (const [index, p] of rawPrompts.entries()) {
+    const name = p && typeof p.name === 'string' ? p.name.trim() : '';
+    const text = p && typeof p.text === 'string' ? p.text.trim() : '';
+    if (name.length > MAX_PROMPT_NAME_LENGTH) return { ok: false, field: 'promptName', index, error: `Prompt name must be at most ${MAX_PROMPT_NAME_LENGTH} characters` };
+    if (text.length > MAX_PROMPT_LENGTH) return { ok: false, field: 'prompt', index, error: `Prompt must be at most ${MAX_PROMPT_LENGTH} characters` };
+    if (name || text) prompts.push({ name, text }); // blank rows are dropped
+  }
   const newKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
   if (newKey.length > MAX_API_KEY_LENGTH) return { ok: false, field: 'apiKey', error: `API key must be at most ${MAX_API_KEY_LENGTH} characters` };
 
@@ -127,7 +160,7 @@ export function mergeLlmSettings(current, input) {
     apiKey = '';
     keyDropped = true;
   }
-  return { ok: true, settings: { baseUrl: base.value, apiKey, model, prompt }, keyDropped };
+  return { ok: true, settings: { baseUrl: base.value, apiKey, model, prompts }, keyDropped };
 }
 
 /**
@@ -310,7 +343,8 @@ export async function runLlm(api, message, deps = {}) {
     return { ok: false, error: denied };
   }
 
-  const prompt = typeof message.prompt === 'string' ? message.prompt : settings.prompt;
+  // the overlay sends the (possibly edited) prompt; without one, the first preconfigured prompt applies
+  const prompt = (typeof message.prompt === 'string' ? message.prompt : settings.prompts[0]?.text ?? '').trim();
   const { url, init } = buildLlmRequest(settings, text, prompt);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

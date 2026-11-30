@@ -10,7 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * @typedef {{ baseUrl: string, apiKey: string, model: string, prompt: string }} LlmSettings
+ * @typedef {{ name: string, text: string }} LlmPrompt
+ * @typedef {{ baseUrl: string, apiKey: string, model: string, prompts: LlmPrompt[] }} LlmSettings
  * @typedef {{ llm: LlmSettings }} Settings
  */
 
@@ -31,6 +32,30 @@ export function defaultSettingsFile(env = process.env, platform = process.platfo
   return path.join(env.XDG_CONFIG_HOME || path.join(homedir, '.config'), 'nudgit', 'settings.json');
 }
 
+/** @param {unknown} v */
+const str = (v) => (typeof v === 'string' ? v : '');
+
+/**
+ * The preconfigured prompts (the first one is preselected in the overlay).
+ * Entries that are not objects or have neither name nor text are skipped; a
+ * single `prompt` string (settings written by nudgit 1.3.0) becomes one
+ * unnamed prompt.
+ * @param {any} llm
+ * @returns {LlmPrompt[]}
+ */
+export function normalizePrompts(llm) {
+  if (!Array.isArray(llm.prompts)) return str(llm.prompt).trim() ? [{ name: '', text: llm.prompt.trim() }] : [];
+  /** @type {LlmPrompt[]} */
+  const prompts = [];
+  for (const p of llm.prompts) {
+    if (!p || typeof p !== 'object') continue;
+    const name = str(p.name);
+    const text = str(p.text);
+    if (name || text) prompts.push({ name, text });
+  }
+  return prompts;
+}
+
 /**
  * Normalize arbitrary (parsed JSON) input into the settings shape; unknown or
  * non-string fields become "".
@@ -39,9 +64,7 @@ export function defaultSettingsFile(env = process.env, platform = process.platfo
  */
 export function normalizeSettings(raw) {
   const llm = raw && typeof raw === 'object' && raw.llm && typeof raw.llm === 'object' ? raw.llm : {};
-  /** @param {unknown} v */
-  const str = (v) => (typeof v === 'string' ? v : '');
-  return { llm: { baseUrl: str(llm.baseUrl), apiKey: str(llm.apiKey), model: str(llm.model), prompt: str(llm.prompt) } };
+  return { llm: { baseUrl: str(llm.baseUrl), apiKey: str(llm.apiKey), model: str(llm.model), prompts: normalizePrompts(llm) } };
 }
 
 /**

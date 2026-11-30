@@ -115,6 +115,11 @@ const STYLE = `
   }
   label.uce-check[hidden] { display: none; }
   .uce-llm-status { min-height: 16px; margin-top: 8px; font-size: 12px; }
+  .uce-llm-prompt-row { margin-top: 8px; padding: 8px; border: 1px solid rgba(127,127,127,0.25); border-radius: 8px; }
+  .uce-llm-prompt-head { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .uce-llm-prompt-head input { flex: 1; min-width: 0; }
+  .uce-llm-prompt-add { margin-top: 8px; }
+  .uce-llm-prompts-label { margin-top: 12px; font-size: 13px; }
   .uce-llm-status[data-error="1"] { color: #c0392b; }
 `;
 
@@ -157,8 +162,12 @@ const SCRIPT = `
       llmKeySaved: 'saved – leave empty to keep',
       llmKeyRemove: 'Remove key',
       llmModelLabel: 'Model',
-      llmPromptLabel: 'Prompt',
+      llmPromptsLabel: 'Prompts',
       llmPromptPlaceholder: 'Summarize the following reviews…',
+      llmPromptNamePlaceholder: 'Name, e.g. Summary',
+      llmPromptAdd: 'Add prompt',
+      llmPromptRemove: 'Remove',
+      llmPromptsHint: 'Sent as system message before the text. The first prompt is preselected; the others can be picked when sending.',
       llmSaveBtn: 'Save',
       llmSaved: 'Saved',
       llmLoadError: 'Could not load the LLM settings.',
@@ -201,8 +210,12 @@ const SCRIPT = `
       llmKeySaved: 'gespeichert – leer lassen zum Beibehalten',
       llmKeyRemove: 'Schlüssel entfernen',
       llmModelLabel: 'Modell',
-      llmPromptLabel: 'Prompt',
+      llmPromptsLabel: 'Prompts',
       llmPromptPlaceholder: 'Fasse die folgenden Bewertungen zusammen…',
+      llmPromptNamePlaceholder: 'Name, z. B. Zusammenfassung',
+      llmPromptAdd: 'Prompt hinzufügen',
+      llmPromptRemove: 'Entfernen',
+      llmPromptsHint: 'Wird als System-Nachricht vor dem Text gesendet. Der erste Prompt ist vorausgewählt, die anderen sind beim Senden wählbar.',
       llmSaveBtn: 'Speichern',
       llmSaved: 'Gespeichert',
       llmLoadError: 'LLM-Einstellungen konnten nicht geladen werden.',
@@ -257,8 +270,10 @@ const SCRIPT = `
   var llmClearLabelEl = document.getElementById('uce-llm-clear-label');
   var llmModelLabelEl = document.getElementById('uce-llm-model-label');
   var llmModelInput = document.getElementById('uce-llm-model');
-  var llmPromptLabelEl = document.getElementById('uce-llm-prompt-label');
-  var llmPromptInput = document.getElementById('uce-llm-prompt');
+  var llmPromptsLabelEl = document.getElementById('uce-llm-prompts-label');
+  var llmPromptsEl = document.getElementById('uce-llm-prompts');
+  var llmPromptAddBtn = document.getElementById('uce-llm-prompt-add');
+  var llmPromptsHintEl = document.getElementById('uce-llm-prompts-hint');
   var llmFileHintEl = document.getElementById('uce-llm-file-hint');
   var llmSaveBtn = document.getElementById('uce-llm-save');
   var llmStatusEl = document.getElementById('uce-llm-status');
@@ -309,8 +324,9 @@ const SCRIPT = `
     llmKeyLabelEl.textContent = s.llmKeyLabel;
     llmClearLabelEl.textContent = s.llmKeyRemove;
     llmModelLabelEl.textContent = s.llmModelLabel;
-    llmPromptLabelEl.textContent = s.llmPromptLabel;
-    llmPromptInput.placeholder = s.llmPromptPlaceholder;
+    llmPromptsLabelEl.textContent = s.llmPromptsLabel;
+    llmPromptAddBtn.textContent = s.llmPromptAdd;
+    llmPromptsHintEl.textContent = s.llmPromptsHint;
     llmSaveBtn.textContent = s.llmSaveBtn;
     renderLlm();
   }
@@ -631,7 +647,7 @@ const SCRIPT = `
       });
   });
 
-  // LLM settings (endpoint, API key, model, prompt): stored on disk by the
+  // LLM settings (endpoint, API key, model, prompts): stored on disk by the
   // proxy (GET/POST /__uce/settings). The API key is never sent back to the
   // page; the server only reports hasApiKey.
   var llmHasKey = false;
@@ -645,13 +661,74 @@ const SCRIPT = `
     llmFileHintEl.textContent = (llmFile ? s.llmFileHint(llmFile) + ' ' : '') + s.llmKeyNote;
     llmStatusEl.textContent = llmStatus ? (llmStatus.key ? s[llmStatus.key] : llmStatus.text) : '';
     llmStatusEl.setAttribute('data-error', llmStatus && llmStatus.error ? '1' : '0');
+    var rows = llmPromptsEl.children;
+    for (var i = 0; i < rows.length; i++) {
+      var nameInput = rows[i].querySelector('input');
+      nameInput.placeholder = s.llmPromptNamePlaceholder;
+      nameInput.setAttribute('aria-label', s.llmPromptNamePlaceholder);
+      rows[i].querySelector('button').textContent = s.llmPromptRemove;
+      rows[i].querySelector('textarea').placeholder = s.llmPromptPlaceholder;
+    }
+    llmPromptAddBtn.disabled = rows.length >= MAX_LLM_PROMPTS;
   }
+
+  // One row per preconfigured prompt (name + text); the first one is
+  // preselected in the overlay.
+  var MAX_LLM_PROMPTS = 20;
+  function addPromptRow(prompt) {
+    var row = document.createElement('div');
+    row.className = 'uce-llm-prompt-row';
+    var head = document.createElement('div');
+    head.className = 'uce-llm-prompt-head';
+    var nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 100;
+    nameInput.autocomplete = 'off';
+    nameInput.value = prompt && typeof prompt.name === 'string' ? prompt.name : '';
+    var removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'uce-choose';
+    removeBtn.addEventListener('click', function () {
+      llmPromptsEl.removeChild(row);
+      if (!llmPromptsEl.children.length) addPromptRow(null);
+      renderLlm();
+    });
+    head.appendChild(nameInput);
+    head.appendChild(removeBtn);
+    var textArea = document.createElement('textarea');
+    textArea.rows = 4;
+    textArea.value = prompt && typeof prompt.text === 'string' ? prompt.text : '';
+    row.appendChild(head);
+    row.appendChild(textArea);
+    llmPromptsEl.appendChild(row);
+    return row;
+  }
+
+  function readPrompts() {
+    var prompts = [];
+    var rows = llmPromptsEl.children;
+    for (var i = 0; i < rows.length; i++) {
+      prompts.push({ name: rows[i].querySelector('input').value, text: rows[i].querySelector('textarea').value });
+    }
+    return prompts;
+  }
+
+  llmPromptAddBtn.addEventListener('click', function () {
+    if (llmPromptsEl.children.length >= MAX_LLM_PROMPTS) return;
+    var row = addPromptRow(null);
+    renderLlm();
+    row.querySelector('input').focus();
+  });
+  addPromptRow(null); // replaced once the stored settings are loaded
 
   function fillLlm(data) {
     var llm = data.llm;
     llmUrlInput.value = typeof llm.baseUrl === 'string' ? llm.baseUrl : '';
     llmModelInput.value = typeof llm.model === 'string' ? llm.model : '';
-    llmPromptInput.value = typeof llm.prompt === 'string' ? llm.prompt : '';
+    while (llmPromptsEl.firstChild) llmPromptsEl.removeChild(llmPromptsEl.firstChild);
+    var prompts = Array.isArray(llm.prompts) ? llm.prompts : [];
+    for (var i = 0; i < prompts.length; i++) addPromptRow(prompts[i]);
+    if (!prompts.length) addPromptRow(null);
     llmKeyInput.value = '';
     llmClearInput.checked = false;
     llmHasKey = llm.hasApiKey === true;
@@ -674,7 +751,7 @@ const SCRIPT = `
 
   function saveLlm() {
     var s = STRINGS[lang] || STRINGS.en;
-    var llm = { baseUrl: llmUrlInput.value.trim(), model: llmModelInput.value.trim(), prompt: llmPromptInput.value };
+    var llm = { baseUrl: llmUrlInput.value.trim(), model: llmModelInput.value.trim(), prompts: readPrompts() };
     var key = llmKeyInput.value.trim();
     if (key) llm.apiKey = key;
     else if (llmClearInput.checked) llm.clearApiKey = true;
@@ -801,8 +878,10 @@ export function launcherHtml(state) {
         <label class="uce-check" id="uce-llm-clear-row" hidden><input type="checkbox" id="uce-llm-clear"><span id="uce-llm-clear-label">Remove key</span></label>
         <label for="uce-llm-model" id="uce-llm-model-label">Model</label>
         <input type="text" id="uce-llm-model" name="model" autocomplete="off" spellcheck="false" placeholder="gpt-4o-mini">
-        <label for="uce-llm-prompt" id="uce-llm-prompt-label">Prompt</label>
-        <textarea id="uce-llm-prompt" name="prompt" rows="5" placeholder="Summarize the following reviews…"></textarea>
+        <div class="uce-llm-prompts-label" id="uce-llm-prompts-label">Prompts</div>
+        <div id="uce-llm-prompts"></div>
+        <button type="button" class="uce-choose uce-llm-prompt-add" id="uce-llm-prompt-add">Add prompt</button>
+        <div class="uce-pickdir-hint" id="uce-llm-prompts-hint"></div>
         <div class="uce-pickdir-hint" id="uce-llm-file-hint"></div>
         <button type="submit" class="uce-primary" id="uce-llm-save">Save</button>
         <div class="uce-llm-status" id="uce-llm-status" data-error="0"></div>

@@ -82,19 +82,37 @@ function createFetch(res = {}) {
   return fn;
 }
 
-const CONFIGURED = { baseUrl: 'http://localhost:4000/v1', apiKey: KEY, model: 'gpt-4o-mini', prompt: 'Summarize this review.' };
+const PROMPTS = [
+  { name: 'Review', text: 'Summarize this review.' },
+  { name: 'Other', text: 'Answer the question.' },
+];
+const CONFIGURED = { baseUrl: 'http://localhost:4000/v1', apiKey: KEY, model: 'gpt-4o-mini', prompts: PROMPTS };
 const GRANTED = ['http://localhost:4000/*'];
 
 // --- settings ---------------------------------------------------------------
 
 test('normalizeLlmSettings fills missing / non-string fields with ""', () => {
-  assert.deepEqual(normalizeLlmSettings(undefined), { baseUrl: '', apiKey: '', model: '', prompt: '' });
-  assert.deepEqual(normalizeLlmSettings({ baseUrl: 'http://x', model: 5, extra: 1 }), { baseUrl: 'http://x', apiKey: '', model: '', prompt: '' });
+  assert.deepEqual(normalizeLlmSettings(undefined), { baseUrl: '', apiKey: '', model: '', prompts: [] });
+  assert.deepEqual(normalizeLlmSettings({ baseUrl: 'http://x', model: 5, extra: 1 }), { baseUrl: 'http://x', apiKey: '', model: '', prompts: [] });
+});
+
+test('normalizeLlmSettings migrates a single stored prompt (1.3.0) and skips invalid prompt entries', () => {
+  assert.deepEqual(normalizeLlmSettings({ prompt: 'Old' }).prompts, [{ name: '', text: 'Old' }]);
+  assert.deepEqual(normalizeLlmSettings({ prompt: '' }).prompts, []);
+  assert.deepEqual(normalizeLlmSettings({ prompt: '  \n' }).prompts, [], '1.3.0 stored prompts untrimmed');
+  assert.deepEqual(normalizeLlmSettings({ prompt: ' Old \n' }).prompts, [{ name: '', text: 'Old' }]);
+  assert.deepEqual(
+    normalizeLlmSettings({ prompt: 'ignored', prompts: [null, 'x', { name: 1, text: 't' }, { name: '', text: '' }, { name: 'n', text: '' }] }).prompts,
+    [
+      { name: '', text: 't' },
+      { name: 'n', text: '' },
+    ],
+  );
 });
 
 test('publicLlmSettings never contains the API key', () => {
   const pub = publicLlmSettings(CONFIGURED);
-  assert.deepEqual(pub, { baseUrl: 'http://localhost:4000/v1', model: 'gpt-4o-mini', prompt: 'Summarize this review.', hasApiKey: true, configured: true });
+  assert.deepEqual(pub, { baseUrl: 'http://localhost:4000/v1', model: 'gpt-4o-mini', prompts: PROMPTS, hasApiKey: true, configured: true });
   assert.ok(!('apiKey' in pub));
   assert.ok(!JSON.stringify(pub).includes(KEY));
   assert.equal(publicLlmSettings({ ...CONFIGURED, apiKey: '' }).hasApiKey, false);
@@ -116,15 +134,28 @@ test('mergeLlmSettings validates lengths and the URL', () => {
   const cur = normalizeLlmSettings(null);
   assert.equal(/** @type {any} */ (mergeLlmSettings(cur, { baseUrl: 'file:///etc' })).field, 'baseUrl');
   assert.equal(/** @type {any} */ (mergeLlmSettings(cur, { model: 'm'.repeat(201) })).field, 'model');
-  assert.equal(/** @type {any} */ (mergeLlmSettings(cur, { prompt: 'p'.repeat(20001) })).field, 'prompt');
+  assert.deepEqual(mergeLlmSettings(cur, { prompts: [{ name: 'a', text: 'ok' }, { name: 'b', text: 'p'.repeat(20001) }] }), {
+    ok: false,
+    field: 'prompt',
+    index: 1,
+    error: 'Prompt must be at most 20000 characters',
+  });
+  assert.equal(/** @type {any} */ (mergeLlmSettings(cur, { prompts: [{ name: 'n'.repeat(101), text: '' }] })).field, 'promptName');
+  assert.equal(/** @type {any} */ (mergeLlmSettings(cur, { prompts: Array.from({ length: 21 }, () => ({ name: 'n', text: 't' })) })).field, 'prompts');
   assert.equal(/** @type {any} */ (mergeLlmSettings(cur, { apiKey: 'k'.repeat(4097) })).field, 'apiKey');
-  const ok = mergeLlmSettings(cur, { baseUrl: ' https://llm.example.com/ ', model: ' gpt ', prompt: '  keep spaces ', apiKey: ` ${KEY} ` });
-  assert.deepEqual(ok, { ok: true, keyDropped: false, settings: { baseUrl: 'https://llm.example.com', model: 'gpt', prompt: '  keep spaces ', apiKey: KEY } });
-  assert.equal(mergeLlmSettings(cur, { model: 'm'.repeat(200), prompt: 'p'.repeat(20000), apiKey: 'k'.repeat(4096) }).ok, true);
+  const ok = mergeLlmSettings(cur, {
+    baseUrl: ' https://llm.example.com/ ',
+    model: ' gpt ',
+    prompts: [{ name: ' A ', text: '  trimmed ' }, { name: ' ', text: ' ' }, null],
+    apiKey: ` ${KEY} `,
+  });
+  assert.deepEqual(ok, { ok: true, keyDropped: false, settings: { baseUrl: 'https://llm.example.com', model: 'gpt', prompts: [{ name: 'A', text: 'trimmed' }], apiKey: KEY } });
+  const max = Array.from({ length: 20 }, () => ({ name: 'n'.repeat(100), text: 'p'.repeat(20000) }));
+  assert.equal(mergeLlmSettings(cur, { model: 'm'.repeat(200), prompts: max, apiKey: 'k'.repeat(4096) }).ok, true);
 });
 
 test('mergeLlmSettings key rules: replace, remove, keep, drop on endpoint change', () => {
-  const form = { baseUrl: CONFIGURED.baseUrl, model: CONFIGURED.model, prompt: CONFIGURED.prompt };
+  const form = { baseUrl: CONFIGURED.baseUrl, model: CONFIGURED.model, prompts: CONFIGURED.prompts };
   const merge = (/** @type {any} */ input) => /** @type {any} */ (mergeLlmSettings(CONFIGURED, input));
 
   assert.equal(merge({ ...form, apiKey: '' }).settings.apiKey, KEY, 'empty input keeps the key');
@@ -199,7 +230,7 @@ test('nudgit:llm-settings returns the public settings without the key', async ()
   assert.ok(!JSON.stringify(res).includes(KEY));
 
   const empty = await handleMessage(createChrome(), { type: 'nudgit:llm-settings' }, { id: 'test-ext' });
-  assert.deepEqual(empty, { ok: true, llm: { baseUrl: '', model: '', prompt: '', hasApiKey: false, configured: false } });
+  assert.deepEqual(empty, { ok: true, llm: { baseUrl: '', model: '', prompts: [], hasApiKey: false, configured: false } });
 });
 
 test('messages from other extensions are ignored', () => {
@@ -265,10 +296,10 @@ test('nudgit:llm prompt override applies to this request only; "" sends no syste
   const messages = fetch.calls.map((c) => JSON.parse(c.init.body).messages);
   assert.deepEqual(messages[0][0], { role: 'system', content: 'Translate to English' });
   assert.deepEqual(messages[1], [{ role: 'user', content: 'x' }]);
-  assert.deepEqual(messages[2][0], { role: 'system', content: 'Summarize this review.' }, 'non-string prompt falls back to the stored one');
-  assert.equal(api.local[LLM_STORAGE_KEY].prompt, 'Summarize this review.', 'stored prompt unchanged');
+  assert.deepEqual(messages[2][0], { role: 'system', content: 'Summarize this review.' }, 'non-string prompt falls back to the first stored one');
+  assert.deepEqual(api.local[LLM_STORAGE_KEY].prompts, PROMPTS, 'stored prompts unchanged');
 
-  const noStoredPrompt = createChrome({ settings: { ...CONFIGURED, prompt: '' }, granted: GRANTED });
+  const noStoredPrompt = createChrome({ settings: { ...CONFIGURED, prompts: [] }, granted: GRANTED });
   const fetch2 = createFetch();
   await runLlm(noStoredPrompt, { text: 'x' }, { fetch: fetch2 });
   assert.deepEqual(JSON.parse(fetch2.calls[0].init.body).messages, [{ role: 'user', content: 'x' }]);
